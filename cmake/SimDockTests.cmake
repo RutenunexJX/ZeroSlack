@@ -40,7 +40,8 @@ add_test(NAME simulation_workspace_ui COMMAND simulation_workspace_ui_test
     existingTestbenchAndRetiredInputs logSelectionScrollAndHiddenDelivery hostVisualsAndMenus retiredCreationEntrypoints
     logLocationsNavigateWithoutOpeningOutsideWorkspace runWaitsForDiscoveryAndSupportsCancellation
     participatingDocumentSavesAndRevisionChecks participatingSaveConflictBlocksRun automationSharesTbPlanningContract
-    -o "${CMAKE_BINARY_DIR}/simulation-workspace-ui.xml,junitxml" -o "${CMAKE_BINARY_DIR}/simulation-workspace-ui.log,txt")
+    -o "${CMAKE_BINARY_DIR}/Testing/Temporary/simulation-workspace-ui.xml,junitxml"
+    -o "${CMAKE_BINARY_DIR}/Testing/Temporary/simulation-workspace-ui.log,txt")
 set_tests_properties(simulation_workspace_ui PROPERTIES TIMEOUT 180
     ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_SCALE_FACTOR=1"
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;PATH=path_list_prepend:$<TARGET_FILE_DIR:ElaWidgetTools>;PATH=path_list_prepend:${ZEROSLACK_COMPILER_BIN_DIR};QT_PLUGIN_PATH=set:$<TARGET_FILE_DIR:Qt6::Core>/../plugins")

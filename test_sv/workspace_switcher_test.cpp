@@ -587,6 +587,7 @@ private slots:
         QVERIFY(write(source, "module leaf(input logic a, output logic b); assign b=a; endmodule\n"
                               "module top(input logic a, output logic b); leaf u0(a,b); endmodule\n"));
         QString hidden;
+        QStringList railIds;
         {
             MainWindow window; window.resize(1180, 760); window.show();
             auto* sessions = window.findChild<WorkspaceSessionCoordinator*>(); QVERIFY(sessions);
@@ -615,11 +616,16 @@ private slots:
             auto* more = controller->rail()->findChild<QAction*>("contextRail.toolbox"); QVERIFY(more);
             auto ids = controller->rail()->entryIds();
             ids.removeAll(QStringLiteral("toolbox"));
-            QCOMPARE(ids.size(), 7);
-            QVERIFY(!ids.contains(QStringLiteral("simdock")));
-            QVERIFY(window.simulationWorkbench()->isVisible());
             const auto retainedProvider=LiveInsightsContextProvider::providerIdForKind(LiveInsightKind::State);
-            QCOMPARE(ids.size(), controller->providerIds().size());
+            const QSet<QString> railProviders{QStringLiteral("temporaryEditor"), QStringLiteral("pinloom"),
+                LiveInsightsContextProvider::providerIdForKind(LiveInsightKind::Module), retainedProvider};
+            QCOMPARE(QSet<QString>(ids.cbegin(), ids.cend()), railProviders);
+            const QSet<QString> externalProviders{LiveInsightsContextProvider::providerIdForKind(LiveInsightKind::Kernel),
+                LiveInsightsContextProvider::providerIdForKind(LiveInsightKind::Hotspot)};
+            const auto registered = controller->providerIds();
+            QCOMPARE(QSet<QString>(registered.cbegin(), registered.cend()), railProviders | externalProviders);
+            railIds = ids;
+            QVERIFY(window.simulationWorkbench()->isVisible());
             auto* pane = window.findChild<NavigationPaneCoordinator*>(); QVERIFY(pane);
             PanelLayoutController* panels = nullptr;
             for (auto* child : window.children())
@@ -782,9 +788,10 @@ private slots:
         {
             MainWindow restored; restored.resize(1000, 680); restored.show();
             auto* controller = restored.findChild<ContextWorkspaceController*>(); QVERIFY(controller);
-            for (const auto& id : controller->providerIds()) {
+            for (const auto& id : railIds) {
                 QVERIFY(!controller->isProviderPinned(id));
-                QVERIFY(!controller->rail()->findChild<QAction*>("contextRail." + id)->isVisible());
+                auto* action = controller->rail()->findChild<QAction*>("contextRail." + id);
+                QVERIFY(action && !action->isVisible());
             }
             auto* more = controller->rail()->findChild<QAction*>("contextRail.toolbox");
             QVERIFY(more && more->isVisible()); more->trigger();
@@ -793,7 +800,7 @@ private slots:
             QTRY_VERIFY(pin->isVisible());
             pin->click(); QVERIFY(controller->isProviderPinned(hidden));
             QVERIFY(controller->rail()->findChild<QAction*>("contextRail." + hidden)->isVisible());
-            for (const auto& id : controller->providerIds()) QVERIFY(controller->setProviderPinned(id, true));
+            for (const auto& id : railIds) QVERIFY(controller->setProviderPinned(id, true));
         }
         ApplicationThemeManager::instance().setMode(ThemeMode::Light);
     }

@@ -76,9 +76,15 @@ def verify_frozen_regex(config, root, env, check):
     normalizer = re.search(r'set\(PHASE_L_REVIEWED_SOURCE_NORMALIZATION "([^"]+)"\)', guard).group(1)
     phase_inventory = re.search(r'set\(PHASE_L_REVIEWED_REGEX_USAGE\s+(.*?)\n\)', guard, re.S).group(1)
     phase_entries = re.findall(r'"(src/[^"]+)"', phase_inventory)
-    check(len(phase_entries) == 10 and
-          all(entry.split('|')[0] != 'src/ui/welcomeanimation.cpp' for entry in phase_entries),
-          'reviewed Phase L inventory retains ten source files after welcome animation retirement')
+    reviewed_paths = {
+        'src/completion/simulationcommandprefix.cpp', 'src/completion/templatecapabilities.cpp',
+        'src/completion/usertemplateservice.cpp', 'src/editor/tbinputassist.cpp',
+        'src/simulation/simdock/core/projectstore.cpp', 'src/simulation/simdock/core/simulationevents.cpp',
+        'src/ui/linkedcontextcontroller.cpp', 'src/ui/templatemanagerdialog.cpp',
+    }
+    check(len(phase_entries) == len(reviewed_paths) and
+          {entry.split('|')[0] for entry in phase_entries} == reviewed_paths,
+          'reviewed regex inventory covers the retained template, editor, simulation and UI sources')
     phase_contents = {entry.split('|')[0]: (source_root/entry.split('|')[0]).read_bytes() for entry in phase_entries}
 
     def reviewed_probe(name, expected_message=None, **options):

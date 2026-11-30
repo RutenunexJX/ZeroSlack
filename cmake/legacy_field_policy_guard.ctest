@@ -518,7 +518,8 @@ set(PHASE_L_REVIEWED_SOURCE_NORMALIZATION "utf8-crlf-to-lf-v1")
 set(PHASE_L_REVIEWED_REGEX_USAGE
     "src/completion/simulationcommandprefix.cpp|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855|987c024b13a27e010517a6fc8b2905fa427aff71bc5086a59cf6ddcd509e64fe"
     "src/completion/templatecapabilities.cpp|2c44206dc8be8af7887134525d2aa91cf7a6621ed7c761c0ccaaa1bfcf2cdb4f|73417fc560e907e70e006231ea6bd869b1f5680052e1893c192c1ca3ef888664"
-    "src/completion/usertemplateservice.cpp|d8f9a2e3fb7bd43796d6ec0f40025ec9e7405bf9214adb1ba5e622b21b2076b0|f65fd9c4f73f12e0ae0688bc0a8c45ba6d569bb37f446beb54f6d8a691fe2f75"
+    # The retired asset-command importer owned the removed token-validation regex.
+    "src/completion/usertemplateservice.cpp|6ba5b52ddc30dd5062e5a0ec08bd5eea14e2f8b91234f36d6f47b08b5080a120|9a6d2ded81d069e29167ed92f669a34d561c9656e08b9596766001d56a4db119"
     "src/editor/tbinputassist.cpp|692ce60c6209858c8c3bef0412990d80a81b5c530af200e9f361bc695674081f|743e724100edbd98bafb8ca068b7d4c32df96468c1a229142c188877306b7a66"
     # 2026-11-09: legacy identity conflict reporting; regex statements and literals unchanged.
     # Provenance: build/coordination/20261109-simulation-unified-tabs/implementation/REGEX-REVIEW.json.
@@ -537,7 +538,7 @@ set(PHASE_L_REVIEWED_REGEX_USAGE
     # Provenance: build/coordination/20261106-web-retire/implementation/REGEX-REVIEW.json.
     # 2026-11-09 C/E shared-host placement; regex unchanged. Provenance: implementation/REGEX-REVIEW.json.
     "src/ui/linkedcontextcontroller.cpp|9c739a5da4dff7ce01f05291fd853ce472ca7a06c4c681be57674a099fa8e599|ebe39ff11eb0b0ed964d4431b0e52c865a6d03a591f6b04d477c028e7e21f861"
-    "src/ui/templatemanagerdialog.cpp|9b6e26960cb1535017135d00fd49807feb213d838e3a24063380eeea7b09923c|cc899e6bd8262bf8dca07b3af0cf06303b8788834b3918b09d6ce7479e1bd748"
+    "src/ui/templatemanagerdialog.cpp|9b6e26960cb1535017135d00fd49807feb213d838e3a24063380eeea7b09923c|d34f40c676d436c918b5088eba2d3beb32e049b14c62b0efc00ed6b93558c5b2"
 )
 zeroslack_verify_reviewed_regex_contract("${ZEROSLACK_SOURCE_DIR}"
     "${PHASE_L_REVIEWED_REGEX_SOURCE_REVISION}"
