@@ -263,7 +263,6 @@ dependency is introduced between otherwise independent products.
 - WaveWorkbench uses teal for actual signals and violet for expected/derived
   state.
 - RegMapWorkbench uses indigo for address structure and cyan for RTL sync.
-  graphite tile and a cyan layer connecting it to the family palette.
 
 Identity accents never replace shared success/warning/error semantics. Text and
 critical diagram edges meet readable contrast in light and dark themes.

@@ -59,7 +59,6 @@
 #include <qt_windows.h>
 #endif
 
-#include "simulationcommandservice.h"
 #include "templatemanagerdialog.h"
 #include "workspacesessionstateservice.h"
 namespace {
@@ -131,13 +130,20 @@ private slots:
         MainWindow window;
         window.workspaceManager->setRecentWorkspacePersistenceEnabledForTesting(false);
         window.show();
-        QVERIFY(window.workspaceSessionCoordinator->openWorkspace(workspace.path()));
+        auto *sessions = window.findChild<WorkspaceSessionCoordinator *>();
+        QVERIFY(sessions && sessions->openWorkspace(workspace.path()));
         auto *context = window.findChild<ContextWorkspaceController *>();
         QVERIFY(context);
         QVERIFY(!context->openTool("xips"));
         QVERIFY(!window.findChild<QAction *>("contextRail.xips"));
         QVERIFY(window.tabManager->openFileInTab(source));
-        window.simulationCommands->manage();
+        auto *manage = window.findChild<QAction *>("manageSimulationTemplates");
+        QVERIFY(manage);
+        auto *menu = qobject_cast<QMenu *>(manage->parent());
+        QVERIFY(menu);
+        menu->popup(window.mapToGlobal(QPoint(80, 80)));
+        QTRY_VERIFY(menu->isVisible());
+        QTest::mouseClick(menu, Qt::LeftButton, Qt::NoModifier, menu->actionGeometry(manage).center());
         auto *templates = window.findChild<TemplateManagerDialog *>();
         QVERIFY(templates && templates->isVisible());
         QVERIFY(!templates->findChild<QWidget *>("updateInXips"));

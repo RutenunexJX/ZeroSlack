@@ -28,7 +28,6 @@
 #include "tabmanager.h"
 #include "workspacemanager.h"
 #include "workspacesessioncoordinator.h"
-#include "simulationcommandservice.h"
 
 namespace {
 int checks = 0;
@@ -379,12 +378,9 @@ void runCatalogAndPanelRegression(const QString& path)
     const auto ready = [&](const QString& name) {
         return waitUntil([&] {
             return !window.analysisScheduler->isSemanticAnalysisActive()
-                && window.simulationCommands->canClose(nullptr)
                 && containsName(name);
         });
     };
-    expect("workspace transition guard finishes",
-           waitUntil([&] { return window.simulationCommands->canClose(nullptr); }));
     expect("opening workspace A refreshes its catalog",
            sessions && sessions->openWorkspace(root.filePath("a")) && ready("catalog_a"));
     expect("switching to workspace B replaces A's catalog",
