@@ -483,7 +483,14 @@ void MyCodeEditor::insertPlainText(const QString& text)
     if (!canApplyInsertion())
         return;
     auto edit = beginSynchronousEditTransaction();
+    QTextCursor linked;
+    if (state->templateSlots.activeGroupHasMirrors()) {
+        linked = textCursor();
+        linked.beginEditBlock();
+    }
     QPlainTextEdit::insertPlainText(text);
+    if (!linked.isNull())
+        linked.endEditBlock();
 }
 
 void MyCodeEditor::clear()

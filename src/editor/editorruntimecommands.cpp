@@ -666,9 +666,7 @@ bool MyCodeEditorState::handleTemplateSlotKeyPress(
 
 void MyCodeEditorState::handleTemplateSlotContentsChange(
     MyCodeEditor* editor,
-    int position,
-    int charsRemoved,
-    int charsAdded,
+    const DocumentChange& change,
     bool updatePresentation)
 {
     // Persistent inputs are remapped atomically by the document model. Lock's
@@ -684,12 +682,7 @@ void MyCodeEditorState::handleTemplateSlotContentsChange(
         templateSlots.clear(editor, QString(), updatePresentation);
         return;
     }
-    templateSlots.handleContentsChange(
-        editor,
-        position,
-        charsRemoved,
-        charsAdded,
-        updatePresentation);
+    templateSlots.handleContentsChange(editor, change, updatePresentation);
 }
 
 void MyCodeEditorState::handleTemplateSlotCursorChanged(

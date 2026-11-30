@@ -1350,13 +1350,9 @@ void MyCodeEditorState::attachDocumentConnection(
         editor->document(),
         &QTextDocument::contentsChange,
         editor,
-        [this, editor](int position, int charsRemoved, int charsAdded) {
-            if (rebindingDocument)
-                return;
-            handleDocumentContentsChange(editor,
-                                         position,
-                                         charsRemoved,
-                                         charsAdded);
+        [this, editor]() {
+            if (!rebindingDocument)
+                handleDocumentContentsChange(editor);
         });
 }
 
@@ -1537,11 +1533,7 @@ void MyCodeEditorState::rebindDocument(
     emit editor->insightScopeChanged();
 }
 
-void MyCodeEditorState::handleDocumentContentsChange(
-    MyCodeEditor* editor,
-    int position,
-    int charsRemoved,
-    int charsAdded)
+void MyCodeEditorState::handleDocumentContentsChange(MyCodeEditor* editor)
 {
     lifecycleTrace("change.enter");
     const int changeDiagnosticRank =
@@ -1753,11 +1745,7 @@ void MyCodeEditorState::handleDocumentContentsChange(
         return;
 
     templateSlots.markPresentationPending();
-    handleTemplateSlotContentsChange(editor,
-                                     position,
-                                     charsRemoved,
-                                     charsAdded,
-                                     false);
+    handleTemplateSlotContentsChange(editor, change, false);
     remapGhostAnnotations(editor, change);
     finishDocumentChangePhase(
         hotPathMetrics.documentChangePresentationNanoseconds);

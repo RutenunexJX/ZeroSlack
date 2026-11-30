@@ -1,3 +1,5 @@
+Release 0.35.23 preserves the order of adjacent empty template inputs, keeps mirrored input in a single undo step, and speeds up large multi-cursor edits. Header include checks now recognize mutually exclusive conditional branches.
+
 Release 0.35.22 restores cached workspace analysis and Design top-module candidates on reopen. Activity shows the number of source files processed. Signal Trace shares analysis across equivalent instances, and local edits reuse unaffected results. Opening a workspace with an older cache rebuilds it once.
 
 Release 0.35.21 fades the welcome page as the restored workspace becomes available for editing. Files and Design animate manual expansion and collapse, including immediate reversal. Searches and restored tree layouts apply immediately. Both transitions follow the animation settings.
@@ -28,7 +30,7 @@ Release 0.35.5 persists validated semantic workspace results, filters Design hie
 
 Release 0.35.4 restores nested module diagrams and reorganizes Design roots, unifies dock tabs and sidebar icons, reduces the welcome page to recent workspaces, and improves Settings contrast. Inline blocks support shared editing, appearance settings, drag-out pages and gutter reattachment; Pinloom references validate capabilities before opening. Functional acceptance is retained with release-specific build and package checks. Suite SDK/Runtime remains 1.0.2, native xIPs 2.16.2 and the independent asset adapter 2.14.2.
 
-ZeroSlack v0.35.22 Windows package
+ZeroSlack v0.35.23 Windows package
 
 Release 0.35.3 aligns tab contents and smaller close marks, removes welcome animation resources, moves Run and simulation settings into the title row with the top selected in Design, creates untitled Markdown/block documents until first save, restores module block diagrams, removes redundant panel collapse controls, and gives floating windows visible borders. Scoped GUI and real Questa evidence is retained; the known baseline native drag-release failure remains recorded. Suite SDK/Runtime remains 1.0.2, native xIPs 2.16.2 and the independent asset adapter 2.14.2.
 

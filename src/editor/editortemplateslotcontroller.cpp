@@ -1,4 +1,5 @@
 #include "editortemplateslotcontroller.h"
+#include "documentchange.h"
 #include "documenttemplatemodel.h"
 #include "templateinputservice.h"
 #include <QSet>
@@ -140,18 +141,33 @@ int EditorTemplateSlotController::physicalIndexForCursor(
 }
 
 int EditorTemplateSlotController::physicalIndexForChange(
-    int position,
-    int removedLength) const
+    const DocumentChange& change, int& prefix, int& suffix) const
 {
-    if (!active())
+    prefix = suffix = 0;
+    if (change.oldEnd() < sessionStart || change.position > sessionEnd)
         return -1;
-    const int changeEnd = position + removedLength;
+    for (int index = 0; index < ranges.size(); ++index) {
+        const SlotRange& slot = ranges.at(index);
+        if (slot.groupIndex == currentIndex
+            && change.position >= slot.start && change.oldEnd() <= slot.end)
+            return index;
+    }
+
+    // Input methods can report the whole paragraph, including unchanged text on either side of the slot.
+    const QStringView before(change.removedText);
+    const QStringView after(change.insertedText);
     for (int index = 0; index < ranges.size(); ++index) {
         const SlotRange& slot = ranges.at(index);
         if (slot.groupIndex != currentIndex)
             continue;
-        if (position >= slot.start
-            && changeEnd <= slot.end) {
+        const int leading = qMax(0, slot.start - change.position);
+        const int trailing = qMax(0, change.oldEnd() - slot.end);
+        if (leading + trailing > qMin(before.size(), after.size()))
+            continue;
+        if (before.first(leading) == after.first(leading)
+            && before.last(trailing) == after.last(trailing)) {
+            prefix = leading;
+            suffix = trailing;
             return index;
         }
     }
@@ -538,6 +554,13 @@ bool EditorTemplateSlotController::active() const
         && currentIndex < groupCount();
 }
 
+bool EditorTemplateSlotController::activeGroupHasMirrors() const
+{
+    return active() && std::count_if(ranges.cbegin(), ranges.cend(), [this](const SlotRange& slot) {
+        return slot.groupIndex == currentIndex;
+    }) > 1;
+}
+
 int EditorTemplateSlotController::activeIndex() const
 {
     return currentIndex;
@@ -720,36 +743,27 @@ bool EditorTemplateSlotController::handleKeyPress(
 
 void EditorTemplateSlotController::handleContentsChange(
     MyCodeEditor* editor,
-    int position,
-    int charsRemoved,
-    int charsAdded,
+    const DocumentChange& change,
     bool updatePresentation)
 {
     if (!editor || !active() || applyingLinkedEdit || editor->templateModel()->changing())
         return;
 
-    const int changeStart = position;
-    const int changeEnd = position + charsRemoved;
-    if (changeStart < sessionStart
-        || changeStart > sessionEnd) {
-        clear(editor, QString(), updatePresentation);
-        return;
-    }
-
-    const int sourcePhysicalIndex =
-        physicalIndexForChange(position, charsRemoved);
+    int prefix, suffix;
+    const int sourcePhysicalIndex = physicalIndexForChange(change, prefix, suffix);
     if (sourcePhysicalIndex < 0) {
         clear(editor, QString(), updatePresentation);
         return;
     }
-
+    const int changeStart = change.position + prefix;
+    const int changeEnd = change.oldEnd() - suffix;
     const SlotRange activeSlot =
         ranges.at(sourcePhysicalIndex);
     const int relativeStart =
         changeStart - activeSlot.start;
     const int relativeEnd =
         changeEnd - activeSlot.start;
-    const int delta = charsAdded - charsRemoved;
+    const int delta = change.characterDelta();
     applyRangeChange(sourcePhysicalIndex,
                      changeStart,
                      changeEnd,
@@ -759,12 +773,8 @@ void EditorTemplateSlotController::handleContentsChange(
         clear(editor, QString(), updatePresentation);
         return;
     }
-    // Capture now, but mirror after Qt finishes its contentsChange notification.
-    // Qt suppresses nested document notifications, which would stale the syntax cache.
-    QTextCursor insertion(editor->document());
-    insertion.setPosition(position);
-    insertion.setPosition(position + charsAdded, QTextCursor::KeepAnchor);
-    const QString insertedText = insertion.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    // Defer mirroring until Qt has delivered the source notification to every document listener.
+    const QString insertedText = change.insertedText.mid(prefix, change.insertedText.size() - prefix - suffix);
     pendingLinkedEdits.append({sourcePhysicalIndex, relativeStart, relativeEnd, insertedText});
     // Qt has not updated its layout while contentsChange is being delivered.
     // The editor transaction publishes annotations after layout catches up.
@@ -931,18 +941,26 @@ void EditorTemplateSlotController::applyRangeChange(
         || physicalIndex >= ranges.size()) {
         return;
     }
+    const int sourceStart = ranges.at(physicalIndex).start;
+    const bool sourceHasText = ranges.at(physicalIndex).end > sourceStart;
+    const bool insertAtStart = changeStart == changeEnd && changeStart == sourceStart;
     ranges[physicalIndex].end += delta;
     for (int index = 0; index < ranges.size(); ++index) {
         if (index == physicalIndex)
             continue;
-        if (ranges.at(index).start >= changeEnd) {
+        const SlotRange& other = ranges.at(index);
+        // Empty placeholders sharing an offset keep their template order.
+        if (insertAtStart && other.start == changeStart && other.end == changeStart
+            && (sourceHasText || index < physicalIndex)) {
+            continue;
+        }
+        if (other.start >= changeEnd) {
             ranges[index].start += delta;
             ranges[index].end += delta;
         }
     }
     sessionEnd += delta;
     if (finalCursorPosition >= changeEnd) finalCursorPosition += delta;
-    Q_UNUSED(changeStart)
 }
 
 void EditorTemplateSlotController::mirrorLinkedEdit(

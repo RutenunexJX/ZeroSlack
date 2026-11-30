@@ -740,6 +740,8 @@ public:
     TSAssignmentNavigationTarget assignmentNavigationTarget(
         int charOffset,
         bool previous) const;
+    // Half-open UTF-16 ranges in other branches of the enclosing conditional groups.
+    QList<QPair<int, int>> exclusiveConditionalBranchRanges(int charOffset) const;
     TSConditionalBranchNavigationTarget
     conditionalBranchNavigationTarget(
         int charOffset,

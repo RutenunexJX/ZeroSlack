@@ -348,44 +348,26 @@ bool pendingEditsConflict(const PendingEdit& left,
         < qMin(left.end, right.end);
 }
 
-int mappedPosition(int position,
-                   const QList<PendingEdit>& ascendingEdits)
+struct EditBoundary
 {
-    int shift = 0;
-    for (const PendingEdit& edit :
-         ascendingEdits) {
-        if (position < edit.start)
-            break;
-        if (position >= edit.end) {
-            shift += edit.replacement.size()
-                - (edit.end - edit.start);
-            continue;
-        }
-        return edit.start + shift
-            + edit.replacement.size();
+    int coveredEnd;
+    int shiftAfter;
+};
+
+int mappedPosition(int position, const QList<PendingEdit>& edits,
+                   const QList<EditBoundary>& boundaries)
+{
+    // Edits ending at this endpoint, including zero-length insertions, already contribute their shift.
+    const auto next = std::upper_bound(
+        boundaries.cbegin(), boundaries.cend(), position,
+        [](int value, const EditBoundary& boundary) { return value < boundary.coveredEnd; });
+    const int shift = next == boundaries.cbegin() ? 0 : (next - 1)->shiftAfter;
+    if (next != boundaries.cend()) {
+        const PendingEdit& edit = edits.at(next - boundaries.cbegin());
+        if (position >= edit.start)
+            return edit.start + shift + edit.replacement.size();
     }
     return position + shift;
-}
-
-int finalPositionForEdit(
-    const PendingEdit& target,
-    const QList<PendingEdit>& ascendingEdits)
-{
-    int shift = 0;
-    for (const PendingEdit& edit :
-         ascendingEdits) {
-        if (edit.sourceCaret == target.sourceCaret)
-            break;
-        shift += edit.replacement.size()
-            - (edit.end - edit.start);
-    }
-    const int caretOffset =
-        target.caretOffset < 0
-        ? target.replacement.size()
-        : qBound(0,
-                 target.caretOffset,
-                 target.replacement.size());
-    return target.start + shift + caretOffset;
 }
 
 bool applyEdits(EditorMultiCursorController::State& state,
@@ -437,26 +419,29 @@ bool applyEdits(EditorMultiCursorController::State& state,
         state.applyingEdit = false;
     }
 
+    QList<int> ownPositions(resultingCarets.size(), -1);
+    QList<EditBoundary> boundaries;
+    boundaries.reserve(edits.size());
+    int shift = 0;
+    int coveredEnd = 0;
+    for (const PendingEdit& edit : std::as_const(edits)) {
+        if (edit.sourceCaret >= 0) {
+            const int offset = edit.caretOffset < 0 ? edit.replacement.size()
+                : qBound(0, edit.caretOffset, int(edit.replacement.size()));
+            ownPositions[edit.sourceCaret] = edit.start + shift + offset;
+        }
+        shift += edit.replacement.size() - (edit.end - edit.start);
+        coveredEnd = qMax(coveredEnd, edit.end);
+        boundaries.append({coveredEnd, shift});
+    }
     for (int index = 0; index < resultingCarets.size(); ++index) {
-        const auto ownEdit = std::find_if(
-            edits.cbegin(),
-            edits.cend(),
-            [index](const PendingEdit& edit) {
-                return edit.sourceCaret == index;
-            });
-        EditorMultiCursorCaret& caret =
-            resultingCarets[index];
-        if (ownEdit != edits.cend()) {
-            const int finalPosition =
-                finalPositionForEdit(*ownEdit, edits);
-            caret.anchor = finalPosition;
-            caret.position = finalPosition;
-            caret.virtualColumn = -1;
+        EditorMultiCursorCaret& caret = resultingCarets[index];
+        const int ownPosition = ownPositions.at(index);
+        if (ownPosition >= 0) {
+            caret = {ownPosition, ownPosition, -1};
         } else {
-            caret.anchor =
-                mappedPosition(caret.anchor, edits);
-            caret.position =
-                mappedPosition(caret.position, edits);
+            caret.anchor = mappedPosition(caret.anchor, edits, boundaries);
+            caret.position = mappedPosition(caret.position, edits, boundaries);
         }
     }
 

@@ -1674,31 +1674,34 @@ TSDocument::assignmentNavigationTarget(
     return target;
 }
 
-TSConditionalBranchNavigationTarget
-TSDocument::conditionalBranchNavigationTarget(
-    int charOffset,
-    bool previous) const
-{
-    TSConditionalBranchNavigationTarget target;
-    if (m_text.isEmpty()
-        || charOffset < 0
-        || charOffset > m_text.size()) {
-        return target;
-    }
+namespace {
+struct ConditionalGroup {
+    int openChar = -1;
+    int closeChar = -1;
+    int closeEndChar = -1;
+    int depth = 0;
+    bool validBranches = true;
+    QList<int> branchStartChars;
+    QStringList branchDirectives;
+};
 
+QList<ConditionalGroup> conditionalGroups(const TSDocument& document)
+{
     struct Directive {
         int startChar = -1;
         int endChar = -1;
         QString text;
+        bool valid = true;
     };
     QList<Directive> directives;
-    QList<TSNode> pending = {ts_tree_root_node(m_tree)};
+    QList<TSNode> pending = {document.rootNode()};
     while (!pending.isEmpty()) {
         const TSNode node = pending.takeLast();
         if (nodeTypeIs(
                 node,
                 "conditional_compilation_directive")) {
             Directive directive;
+            directive.valid = !ts_node_has_error(node);
             directive.startChar = nodeStartChar(node);
             directive.endChar = nodeEndChar(node);
 
@@ -1710,7 +1713,7 @@ TSDocument::conditionalBranchNavigationTarget(
                     ts_node_child_count(candidate);
                 if (childCount == 0) {
                     const QString token =
-                        nodeText(m_text, candidate);
+                        nodeText(document.text(), candidate);
                     if (token == QStringLiteral("`ifdef")
                         || token
                             == QStringLiteral("`ifndef")
@@ -1759,17 +1762,8 @@ TSDocument::conditionalBranchNavigationTarget(
             return left.startChar < right.startChar;
         });
 
-    struct ConditionalGroup {
-        int openChar = -1;
-        int closeChar = -1;
-        int closeEndChar = -1;
-        int depth = 0;
-        QList<int> branchStartChars;
-        QStringList branchDirectives;
-    };
     QList<ConditionalGroup> groups;
     QList<int> stack;
-    bool sawIncompleteGroup = false;
     for (const Directive& directive :
          std::as_const(directives)) {
         if (directive.text == QStringLiteral("`ifdef")
@@ -1777,6 +1771,7 @@ TSDocument::conditionalBranchNavigationTarget(
                 == QStringLiteral("`ifndef")) {
             ConditionalGroup group;
             group.openChar = directive.startChar;
+            group.validBranches = directive.valid;
             group.depth = stack.size();
             group.branchStartChars.append(
                 directive.startChar);
@@ -1794,6 +1789,8 @@ TSDocument::conditionalBranchNavigationTarget(
         if (directive.text == QStringLiteral("`elsif")
             || directive.text
                 == QStringLiteral("`else")) {
+            group.validBranches = group.validBranches && directive.valid
+                && group.branchDirectives.constLast() != QStringLiteral("`else");
             group.branchStartChars.append(
                 directive.startChar);
             group.branchDirectives.append(
@@ -1810,9 +1807,43 @@ TSDocument::conditionalBranchNavigationTarget(
             stack.removeLast();
         }
     }
-    if (!stack.isEmpty())
-        sawIncompleteGroup = true;
+    return groups;
+}
+}
 
+QList<QPair<int, int>> TSDocument::exclusiveConditionalBranchRanges(int charOffset) const
+{
+    QList<QPair<int, int>> result;
+    if (!m_tree)
+        return result;
+    const auto groups = conditionalGroups(*this);
+    for (const ConditionalGroup& group : groups) {
+        if (!group.validBranches || charOffset < group.openChar || charOffset >= group.closeChar)
+            continue;
+        const auto next = std::upper_bound(group.branchStartChars.cbegin(),
+                                           group.branchStartChars.cend(), charOffset);
+        const int current = *(next - 1);
+        if (group.openChar < current)
+            result.append({group.openChar, current});
+        if (*next < group.closeChar)
+            result.append({*next, group.closeChar});
+    }
+    return result;
+}
+
+TSConditionalBranchNavigationTarget
+TSDocument::conditionalBranchNavigationTarget(
+    int charOffset,
+    bool previous) const
+{
+    TSConditionalBranchNavigationTarget target;
+    if (m_text.isEmpty()
+        || charOffset < 0
+        || charOffset > m_text.size()) {
+        return target;
+    }
+
+    const auto groups = conditionalGroups(*this);
     const int boundedSource =
         qBound(0, charOffset, m_text.size());
     int selectedGroup = -1;
@@ -1837,7 +1868,9 @@ TSDocument::conditionalBranchNavigationTarget(
 
     target.sourceChar = boundedSource;
     if (selectedGroup < 0) {
-        target.status = sawIncompleteGroup
+        const bool incomplete = std::any_of(groups.cbegin(), groups.cend(),
+            [](const ConditionalGroup& group) { return group.closeChar < 0; });
+        target.status = incomplete
             ? TSConditionalBranchNavigationStatus::
                   IncompleteConditionalGroup
             : TSConditionalBranchNavigationStatus::
