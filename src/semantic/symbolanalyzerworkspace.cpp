@@ -22,28 +22,17 @@ QString normalizedWorkspaceSymbolFileName(const QString& fileName)
     return result;
 }
 
-QHash<QString, QList<SemanticSymbolRecord>> groupRecordsByFile(
-    const QList<SemanticSymbolRecord>& records)
+template<typename Row, typename FileOf>
+QHash<QString, QList<Row>> groupByFile(QList<Row> rows, FileOf fileOf)
 {
-    QHash<QString, QList<SemanticSymbolRecord>> byFile;
-    for (const SemanticSymbolRecord& record : records) {
-        const QString normalized =
-            normalizedWorkspaceSymbolFileName(record.location.fileName);
-        if (!normalized.isEmpty())
-            byFile[normalized].append(record);
-    }
-    return byFile;
-}
-
-QHash<QString, QList<EffectiveValueFact>> groupFactsByFile(
-    const QList<EffectiveValueFact>& facts)
-{
-    QHash<QString, QList<EffectiveValueFact>> byFile;
-    for (const EffectiveValueFact& fact : facts) {
-        const QString normalized =
-            normalizedWorkspaceSymbolFileName(fact.fileName);
-        if (!normalized.isEmpty())
-            byFile[normalized].append(fact);
+    QHash<QString, QList<Row>> byFile;
+    QHash<QString, QString> keys;
+    for (auto& row : rows) {
+        const auto& file = fileOf(row);
+        if (file.isEmpty()) continue;
+        auto key = keys.constFind(file);
+        if (key == keys.cend()) key = keys.insert(file, normalizedWorkspaceSymbolFileName(file));
+        byFile[*key].append(std::move(row));
     }
     return byFile;
 }
@@ -65,16 +54,16 @@ QString readTextFileIfSmall(const QString& filePath)
 
 WorkspaceAnalysisResult SymbolAnalyzerWorkspace::buildWorkspaceAnalysisResult(
     const QStringList& svFiles,
-    const QList<SemanticSymbolRecord>& allRecords,
-    const QList<EffectiveValueFact>& effectiveValueFacts,
+    QList<SemanticSymbolRecord> allRecords,
+    QList<EffectiveValueFact> effectiveValueFacts,
     std::function<bool()> isCancelled,
     const QHash<QString, QString>& analyzedFileContents)
 {
     WorkspaceAnalysisResult result;
     QHash<QString, QList<SemanticSymbolRecord>> byFile =
-        groupRecordsByFile(allRecords);
+        groupByFile(std::move(allRecords), [](const auto& row) -> const QString& { return row.location.fileName; });
     const QHash<QString, QList<EffectiveValueFact>> factsByFile =
-        groupFactsByFile(effectiveValueFacts);
+        groupByFile(std::move(effectiveValueFacts), [](const auto& row) -> const QString& { return row.fileName; });
     QHash<QString, QString> contentsByFile;
     for (auto it = analyzedFileContents.constBegin();
          it != analyzedFileContents.constEnd();

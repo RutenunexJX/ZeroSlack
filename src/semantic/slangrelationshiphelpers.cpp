@@ -84,20 +84,26 @@ slang::SourceLocation fileOrExpansionLocation(const slang::SourceManager* sm,
 
 } // namespace
 
-SemanticValueReference valueReference(const Expression& expr, const slang::SourceManager* sm)
+SemanticValueReference CompilationValueBindings::declaration(const ValueSymbol& symbol)
+{
+    auto known = declarations.constFind(&symbol);
+    if (known == declarations.cend())
+        known = declarations.insert(&symbol, capturedValue(symbol, source));
+    return *known;
+}
+
+SemanticValueReference valueReference(const Expression& expr, CompilationValueBindings& bindings)
 {
     const auto access = valueAccess(expr);
     if (!access.symbol) return {};
-    auto reference = capturedValue(*access.symbol, sm);
+    auto reference = bindings.declaration(*access.symbol);
     reference.accessPath = access.path;
     return reference;
 }
 
-QList<SemanticValueReference> collectValueReferences(const Expression& expr, const slang::SourceManager* sm)
+QList<SemanticValueReference> collectValueReferences(const Expression& expr, CompilationValueBindings& bindings)
 {
     QList<SemanticValueReference> references;
-    // These AST pointers live only during this traversal, never in capture facts.
-    QHash<const ValueSymbol*, SemanticValueReference> declarations;
     QHash<const ValueSymbol*, QSet<QString>> seenPaths;
     auto captureAccess = [&](auto& visitor, const auto& expression) {
         const auto access = valueAccess(expression);
@@ -108,10 +114,7 @@ QList<SemanticValueReference> collectValueReferences(const Expression& expr, con
         auto& paths = seenPaths[access.symbol];
         if (!paths.contains(access.path)) {
             paths.insert(access.path);
-            auto declaration = declarations.find(access.symbol);
-            if (declaration == declarations.end())
-                declaration = declarations.insert(access.symbol, capturedValue(*access.symbol, sm));
-            auto reference = declaration.value();
+            auto reference = bindings.declaration(*access.symbol);
             reference.accessPath = access.path;
             references.append(reference);
         }
@@ -187,11 +190,13 @@ SemanticSourceRange relationshipEvidenceRange(
 }
 
 void appendConditionReference(QVector<ConditionReferenceInfo>& result,
-                              const slang::SourceManager* sm,
+                              CompilationValueBindings& bindings,
                               const Expression& expr)
 {
+    if (!bindings.includesOutput(expr.sourceRange.start())) return;
     ConditionReferenceInfo info;
-    info.references = collectValueReferences(expr, sm);
+    const auto* sm = bindings.source;
+    info.references = collectValueReferences(expr, bindings);
     projectValueReferences(info.references, info.symbolNames, info.symbolAccessPaths);
     size_t line = sm ? sm->getLineNumber(expr.sourceRange.start()) : 0;
     info.lineNumber = (line == 0) ? 1 : static_cast<int>(line);
@@ -201,10 +206,12 @@ void appendConditionReference(QVector<ConditionReferenceInfo>& result,
 }
 
 void appendTimingSignal(QVector<TimingSignalInfo>& result,
-                        const slang::SourceManager* sm,
+                        CompilationValueBindings& bindings,
                         const SignalEventControl& event)
 {
-    const auto references = collectValueReferences(event.expr, sm);
+    const auto* sm = bindings.source;
+    if (!bindings.includesOutput(event.sourceRange.start())) return;
+    const auto references = collectValueReferences(event.expr, bindings);
     size_t line = sm ? sm->getLineNumber(event.sourceRange.start()) : 0;
     const int lineNumber = (line == 0) ? 1 : static_cast<int>(line);
     const bool edgeSensitive = event.edge != EdgeKind::None;

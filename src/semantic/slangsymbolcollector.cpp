@@ -2,6 +2,9 @@
 #include "slangsymbolpresentation.h"
 #include "slangsymbolcollectorhelpers.h"
 #include "slangsignalroles.h"
+#include "slangcompilationcollectors.h"
+#include "slangoutputscope.h"
+#include "semanticanalysisinput.h"
 
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/Compilation.h>
@@ -22,6 +25,7 @@
 
 #include <QHash>
 #include <QSet>
+#include <algorithm>
 #include <functional>
 #include <string>
 
@@ -143,7 +147,9 @@ void emitInstancePinRecords(const slang::SourceManager* sm,
 void collectNativeRecords(slang::ast::Compilation& compilation,
                           QList<SemanticSymbolRecord>& outList,
                           const std::function<bool()>& isCancelled,
-                          QList<EffectiveValueFact>* effectiveValueFacts)
+                          QList<EffectiveValueFact>* effectiveValueFacts,
+                          const std::function<void(const QList<SemanticSymbolRecord>&)>& declarationsReady,
+                          const SlangOutputScope* outputScope = nullptr)
 {
     bool cancellationReached = false;
     auto cancelled = [&]() {
@@ -555,13 +561,21 @@ void collectNativeRecords(slang::ast::Compilation& compilation,
         syntax->visit(declarations);
     }
     finalizeCollectedSymbolRecords(&outList);
+    if (declarationsReady && !cancelled()) declarationsReady(outList);
+    // Role propagation consumes driver information from the entire design.
+    // Imported enum members may acquire presentation at remote use sites.
+    if (outputScope && (!slang_collectors::hasBlockingErrors(compilation)
+        || std::any_of(outList.cbegin(), outList.cend(), [&](const auto& record) {
+            return record.collectorKind == CollectorKind::EnumValue
+                && outputScope->outputFiles.contains(SemanticInputCapture::pathKey(record.location.fileName));
+        }))) outputScope = nullptr;
     slang_symbols::populateSymbolPresentations(compilation,
                                                outList,
                                                effectiveValueFacts,
-                                               cancelled);
+                                               cancelled, outputScope);
     if (!cancellationReached && !cancelled()) {
         slang_symbols::populateSymbolDriverSummaries(
-            compilation, outList, cancelled);
+            compilation, outList, cancelled, outputScope);
         slang_symbols::populateSignalRoles(compilation, outList, cancelled);
     }
     if (cancellationReached || cancelled()) {
@@ -581,5 +595,12 @@ void slang_symbols::collectSymbolRecords(slang::ast::Compilation& compilation,
     collectNativeRecords(compilation,
                          outList,
                          isCancelled,
-                         effectiveValueFacts);
+                         effectiveValueFacts,{});
+}
+
+void slang_symbols::collectSymbolRecords(slang::ast::Compilation& compilation, QList<SemanticSymbolRecord>& outList,
+    std::function<bool()> isCancelled, QList<EffectiveValueFact>* effectiveValueFacts,
+    const std::function<void(const QList<SemanticSymbolRecord>&)>& declarationsReady, const SlangOutputScope* outputScope)
+{
+    collectNativeRecords(compilation,outList,isCancelled,effectiveValueFacts,declarationsReady,outputScope);
 }

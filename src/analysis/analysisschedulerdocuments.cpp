@@ -488,6 +488,7 @@ void AnalysisScheduler::handleExternalFileChanged(const QString& fileName,
         || isSelfWriteWatcherEvent(fileName)) {
         return;
     }
+    if (symbolAnalyzer) symbolAnalyzer->invalidateDesignSource(fileName);
     scheduleExternalFileAnalysis(fileName, debounceMs);
 }
 
@@ -645,6 +646,7 @@ void AnalysisScheduler::onDocumentOpened(const DocumentSnapshot& snapshot)
 
 void AnalysisScheduler::onDocumentEdited(const DocumentSnapshot& snapshot)
 {
+    if (symbolAnalyzer) symbolAnalyzer->invalidateDesignSource(snapshot.fileName);
     pendingCleanSemanticChanges.remove(normalizedFileName(snapshot.fileName));
     if (workspaceSymbolAnalysis) {
         workspaceSymbolAnalysis->invalidateSemanticAnalysis(

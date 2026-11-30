@@ -72,16 +72,36 @@ bool NavigationManager::updateFileHierarchyData()
     return changed;
 }
 
+void NavigationManager::setDesignPreviewProvider(std::function<SemanticSnapshotToken(const ProjectSnapshot&)> provider)
+{
+    designPreviewProvider = std::move(provider);
+}
+
+SemanticSnapshotToken NavigationManager::currentDesignSnapshot() const
+{
+    if (designPreviewProvider && connectedWorkspaceManager && connectedWorkspaceManager->isWorkspaceOpen()) {
+        const auto preview = designPreviewProvider(connectedWorkspaceManager->getProjectModel()->snapshot());
+        if (preview.snapshot) return preview;
+    }
+    return navigationService ? navigationService->semanticSnapshotToken() : SemanticSnapshotToken{};
+}
+
+bool NavigationManager::usesDesignSnapshot(const SemanticSnapshotToken& token) const
+{
+    return caches.designHierarchyValid && caches.designSnapshotGeneration == token.revision
+        && caches.designSnapshot.lock() == token.snapshot;
+}
+
 bool NavigationManager::updateDesignHierarchyData(bool force)
 {
     if (designShuttingDown || !navigationService || !navigationWidget || !navigationWidget->isVisible()) return false;
-    const auto token = navigationService->semanticSnapshotToken();
+    const auto token = currentDesignSnapshot();
     const auto files = normalizedDesignScopeFiles(getSystemVerilogFiles());
     const auto source = designProjects ? designProjects->sourceTop() : QPair<QString,QString>();
     const auto simulation = simulationTarget ? simulationTarget() : QPair<QString,QString>();
     navigationWidget->setDesignCandidateContext({}, true,
         connectedWorkspaceManager && connectedWorkspaceManager->isWorkspaceScanActive());
-    if (!force && caches.designHierarchyValid && caches.designSnapshotGeneration == token.revision
+    if (!force && usesDesignSnapshot(token)
         && caches.designFileScope == files && caches.sourceTop == source && caches.simulationTop == simulation) return false;
     const auto same = [&](const std::optional<DesignWorkRequest>& request) {
         return request && request->token.snapshot == token.snapshot && request->token.revision == token.revision
@@ -116,7 +136,7 @@ void NavigationManager::launchPendingDesignWork()
         QPointer<NavigationManager> guard(this);
         const auto result = watcher->result();
         designWatcher = nullptr; activeDesignRequest.reset(); watcher->deleteLater();
-        const auto token = navigationService ? navigationService->semanticSnapshotToken() : SemanticSnapshotToken();
+        const auto token = currentDesignSnapshot();
         if (!designShuttingDown && !result.cancelled && !request.cancelled->load()
             && request.generation == designRequestGeneration && navigationWidget
             && request.workspace == context.currentWorkspacePath && token.snapshot == request.token.snapshot
@@ -125,6 +145,7 @@ void NavigationManager::launchPendingDesignWork()
             caches.designHierarchy = result.hierarchy; caches.designFileScope = request.files;
             caches.projection = result.projection; caches.sourceTop=request.sourceTop; caches.simulationTop=request.simulationTop;
             caches.designSnapshotGeneration = request.token.revision;
+            caches.designSnapshot = request.token.snapshot;
             caches.designStructureFingerprint = result.fingerprint; caches.designHierarchyValid = true;
             caches.designRoots.clear();
             for (const auto& node : result.hierarchy.nodes) if (node.isTop)

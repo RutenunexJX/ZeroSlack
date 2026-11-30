@@ -5,7 +5,14 @@
 #include "slangpreprocessorfacts.h"
 #include "slangsymbolcollector.h"
 #include "slangsymbolcollectorhelpers.h"
+#include "slangsignalcapture.h"
+#include "slangsignaldependencies.h"
+#include "slangrelationshiphelpers.h"
+#include "slangoutputscope.h"
+#include "slangsymbolpresentation.h"
 
+#include <slang/parsing/ParserMetadata.h>
+#include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
 #include <slang/text/SourceManager.h>
 #include <slang/ZeroSlackCancellation.h>
@@ -15,6 +22,45 @@
 #include <QScopeGuard>
 #include <stdexcept>
 #include <vector>
+#include <utility>
+
+namespace {
+bool traceDirectDeclaration(slang::ast::Compilation& compilation, const QList<SemanticSymbolRecord>& records,
+    const SignalTraceSelection& selection, const SlangTracePriority& priority, const std::function<bool()>& cancelled)
+{
+    qsizetype target = -1;
+    for (qsizetype i = 0; i < records.size(); ++i) {
+        const auto& r = records.at(i);
+        if (r.name != selection.name || SemanticInputCapture::pathKey(r.location.fileName) != selection.fileName) continue;
+        const auto metadata = semanticMetadataForSymbolRecord(r);
+        if (!SymbolTaxonomy::isSignalDeclaration(metadata) && !SymbolTaxonomy::isPortDeclaration(metadata)) continue;
+        if (target >= 0) return false;
+        target = i;
+    }
+    if (target < 0) return false;
+    auto subject = records.at(target);
+    if (!slang_symbols::populateDirectTraceTarget(compilation,subject,cancelled)) return false;
+    SlangTracePriority early;
+    early.takeRequested = [&] { return selection; };
+    early.ready = [&](const SignalTraceSelection& selected, const SlangSignalCaptures& captured) {
+        auto declarations = records;
+        declarations[target] = std::move(subject);
+        priority.declarationsReady(selected,captured,std::move(declarations));
+    };
+    slang_relationship::detail::CompilationValueBindings bindings(compilation.getSourceManager());
+    return collectRequestedSlangSignal(compilation,bindings,cancelled,&early);
+}
+}
+
+SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
+    SemanticInputCapture& input, const QStringList& orderedFiles,
+    const QStringList& includeDirs, const QHash<QString, QString>& defines,
+    const QString& topModule, const std::function<bool()>& isCancelled,
+    SlangAnalysisOutputs outputs, SlangSignalCaptures* captures)
+{
+    return analyzeCapturedWorkspace(input, orderedFiles, includeDirs, defines, topModule,
+                                    isCancelled, outputs, captures, {});
+}
 
 SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
     SemanticInputCapture& input, const QStringList& orderedFiles,
@@ -22,7 +68,41 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
     const QString& topModule, const std::function<bool()>& isCancelled,
     SlangAnalysisOutputs outputs)
 {
+    return analyzeCapturedWorkspace(input, orderedFiles, includeDirs, defines, topModule,
+                                    isCancelled, outputs, nullptr);
+}
+
+SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
+    SemanticInputCapture& input, const QStringList& orderedFiles,
+    const QStringList& includeDirs, const QHash<QString, QString>& defines,
+    const QString& topModule, const std::function<bool()>& isCancelled,
+    SlangAnalysisOutputs outputs, SlangSignalCaptures* captures, const SlangDesignReady& designReady)
+{
+    return analyzeCapturedWorkspace(input, orderedFiles, includeDirs, defines, topModule, isCancelled,
+                                    outputs, captures, designReady, nullptr);
+}
+
+SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
+    SemanticInputCapture& input, const QStringList& orderedFiles,
+    const QStringList& includeDirs, const QHash<QString, QString>& defines,
+    const QString& topModule, const std::function<bool()>& isCancelled,
+    SlangAnalysisOutputs outputs, SlangSignalCaptures* captures, const SlangDesignReady& designReady,
+    const SlangTracePriority* tracePriority)
+{
+    return analyzeCapturedWorkspace(input, orderedFiles, includeDirs, defines, topModule, isCancelled,
+                                    outputs, captures, designReady, tracePriority, {});
+}
+
+SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
+    SemanticInputCapture& input, const QStringList& orderedFiles,
+    const QStringList& includeDirs, const QHash<QString, QString>& defines,
+    const QString& topModule, const std::function<bool()>& isCancelled,
+    SlangAnalysisOutputs outputs, SlangSignalCaptures* captures, const SlangDesignReady& designReady,
+    const SlangTracePriority* tracePriority, const QStringList& outputFiles)
+{
     SlangWorkspaceAnalysis result;
+    SlangSignalCaptures pending;
+    if (captures) captures->clear();
     auto cancelled = [&] { return isCancelled && isCancelled(); };
     if (cancelled()) {
         result.cancelled = true;
@@ -54,6 +134,8 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
         });
         std::vector<slang::SourceBuffer> buffers;
         QSet<QString> seen;
+        SlangOutputScope scope;
+        for (const auto& file : outputFiles) scope.outputFiles.insert(SemanticInputCapture::pathKey(file));
         for (const QString& file : orderedFiles) {
             if (cancelled()) {
                 result.cancelled = true;
@@ -75,6 +157,8 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
                 std::string_view(bytes.constData(), size_t(bytes.size())));
             sourceManager.addLineDirective(slang::SourceLocation(buffer.id, 0), 2, path, 0);
             buffers.push_back(buffer);
+            if (!scope.outputFiles.isEmpty() && !scope.outputFiles.contains(key))
+                scope.excludedBuffers.insert(buffer.id.getId());
         }
         if (buffers.empty())
             return result;
@@ -89,8 +173,10 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
                 reinterpret_cast<const char*>(path.data()), qsizetype(path.size())));
         };
         for (auto id : sourceManager.getAllBuffers()) {
-            if (!sourceManager.isFileLoc(slang::SourceLocation(id, 0)))
+            if (!sourceManager.isFileLoc(slang::SourceLocation(id, 0))) {
+                scope.excludedBuffers.clear();
                 continue;
+            }
             const QString file = bufferPath(id);
             if (file.isEmpty() || !input.input().sources.contains(file)
                 || !input.input().sources.value(file).readable)
@@ -100,6 +186,7 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
                 result.relationships[file];
             const auto from = sourceManager.getIncludedFrom(id);
             if (from.valid()) {
+                scope.excludedBuffers.clear();
                 const QString parent = bufferPath(sourceManager.getFullyExpandedLoc(from).buffer());
                 if (input.input().sources.contains(parent)
                     && !result.includesByFile[parent].contains(file))
@@ -112,8 +199,33 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
             options.insertOrGet<slang::ast::CompilationOptions>().topModules.emplace(top);
         slang::ast::Compilation compilation(options);
         compilation.addSyntaxTree(tree);
+        if (tree->getMetadata().hasBindDirectives || tree->getMetadata().hasDefparams
+            || !seen.contains(scope.outputFiles))
+            scope.excludedBuffers.clear();
+        if (!scope.excludedBuffers.isEmpty()) {
+            const auto* unit = tree->root().as_if<slang::syntax::CompilationUnitSyntax>();
+            if (!unit || std::any_of(unit->members.begin(), unit->members.end(), [](const auto* member) {
+                const auto range = member->sourceRange();
+                return !range.start() || !range.end() || range.start().buffer() != range.end().buffer();
+            })) scope.excludedBuffers.clear();
+        }
+        const auto* selected = scope.excludedBuffers.isEmpty() ? nullptr : &scope;
+        SlangTracePriority priority = tracePriority ? *tracePriority : SlangTracePriority{};
+        SignalTraceSelection deferred;
+        std::function<void(const QList<SemanticSymbolRecord>&)> onDeclarations;
+        if (priority.declarationsReady && priority.takeRequested) {
+            const auto takeRequested = priority.takeRequested;
+            priority.takeRequested = [&,takeRequested] {
+                return deferred.isValid() ? std::exchange(deferred,{}) : takeRequested();
+            };
+            onDeclarations = [&](const QList<SemanticSymbolRecord>& records) {
+                const auto selected = priority.takeRequested();
+                if (selected.isValid() && !traceDirectDeclaration(compilation,records,selected,priority,cancelled))
+                    deferred = selected;
+            };
+        }
         if (outputs.symbols && !cancelled()) {
-            slang_symbols::collectSymbolRecords(compilation, result.symbols, isCancelled, &result.effectiveFacts);
+            slang_symbols::collectSymbolRecords(compilation, result.symbols, isCancelled, &result.effectiveFacts, onDeclarations, selected);
             result.symbols.append(slang_preprocessor_facts::collect(*tree));
             for (auto& record : result.symbols)
                 record.compilationUnitFileName = orderedFiles.first();
@@ -121,15 +233,35 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
         if (outputs.diagnostics && !cancelled())
             result.diagnostics = slang_collectors::diagnostics(compilation, *tree, isCancelled);
         if (outputs.relationships && !cancelled()) {
-            const auto extracted = slang_collectors::relationships(compilation, isCancelled);
-            for (auto it = extracted.cbegin(); it != extracted.cend(); ++it) {
-                auto& target = result.relationships[SemanticInputCapture::pathKey(it.key())];
+            if (tracePriority && tracePriority->prepareSymbols) tracePriority->prepareSymbols(result);
+            auto extracted = slang_collectors::relationships(compilation, isCancelled, captures ? &pending : nullptr,
+                [&](const QVector<ModuleInstantiationInfo>& instances) {
+                    if (designReady) designReady(result, instances);
+                }, tracePriority ? &priority : nullptr, selected);
+            for (auto it = extracted.begin(); it != extracted.end(); ++it) {
+                if (!outputs.shareSignalRows) {
+                    auto batches = std::move(it->signalBatches);
+                    for (const auto& batch : batches) {
+                        if (cancelled()) break;
+                        for (auto row : batch.rows) {
+                            row.dependency = batch.concrete(row.dependency);
+                            it->signalDependencies.append(std::move(row));
+                        }
+                    }
+                }
+                const auto file = SemanticInputCapture::pathKey(it.key());
+                if (!result.relationships.contains(file)) {
+                    result.relationships.insert(file, std::move(it.value()));
+                    continue;
+                }
+                auto& target = result.relationships[file];
                 target.moduleInstantiations += it->moduleInstantiations;
                 target.subroutineCalls += it->subroutineCalls;
                 target.assignments += it->assignments;
                 target.conditionReferences += it->conditionReferences;
                 target.timingSignals += it->timingSignals;
                 target.signalDependencies += it->signalDependencies;
+                target.signalBatches += it->signalBatches;
             }
         }
     } catch (const std::exception& error) {
@@ -143,6 +275,7 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
         result = {};
         result.cancelled = true;
     }
+    if (captures && !result.cancelled && result.error.isEmpty()) *captures = std::move(pending);
     return result;
 }
 

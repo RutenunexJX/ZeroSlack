@@ -114,6 +114,8 @@ void NavigationWidget::startDesignSearch()
         for (const auto& row : projection->nodes) {
             const auto& node = row.semantic;
             if (cancellation->load()) return QList<QString>();
+            if (row.parentId == QStringLiteral("section/Candidates")
+                && projection->firstPresentationBySemanticId.value(node.id) != row.id) continue;
             if (node.instancePath.contains(query, Qt::CaseInsensitive)
                 || node.moduleType.contains(query, Qt::CaseInsensitive)
                 || row.file.contains(query, Qt::CaseInsensitive) || row.name.contains(query, Qt::CaseInsensitive))

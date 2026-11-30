@@ -114,6 +114,7 @@ struct DesignHierarchyNode {
     QString status;
     bool elaborated = false;
     bool interfaceLike = false;
+    bool independentModuleRoot = false;
 };
 
 struct DesignHierarchyRoot {

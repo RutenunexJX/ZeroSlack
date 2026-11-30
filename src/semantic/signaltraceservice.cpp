@@ -1,6 +1,7 @@
 #include <zeroslack/semantic/signaltraceservice.h>
 #include "semanticindexsnapshot.h"
 #include "semanticanalysisinput.h"
+#include "semanticanalysisinput.h"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -79,9 +80,70 @@ SignalTraceObject SignalTraceService::endpoint(const SemanticRelationship& edge,
     return object;
 }
 
+SemanticSnapshotToken WorkspaceSignalTracePreview::request(const QString& file, const QString& name)
+{
+    if (file.isEmpty() || name.isEmpty()) return {};
+    SignalTraceSelection wanted{SemanticInputCapture::pathKey(file), name};
+    QMutexLocker lock(&mutex);
+    if (!valid) return {};
+    if (!taken) selected = wanted;
+    return selected == wanted ? result : SemanticSnapshotToken{};
+}
+
+SignalTraceSelection WorkspaceSignalTracePreview::takeRequested()
+{
+    QMutexLocker lock(&mutex);
+    if (!valid || taken || !selected.isValid()) return {};
+    taken = true;
+    return selected;
+}
+
+bool WorkspaceSignalTracePreview::publish(const SignalTraceSelection& selection, SemanticSnapshotToken token)
+{
+    QMutexLocker lock(&mutex);
+    if (!valid || !taken || selection != selected || !token.isValid()) return false;
+    result = std::move(token);
+    return true;
+}
+
+void WorkspaceSignalTracePreview::invalidate()
+{
+    QMutexLocker lock(&mutex);
+    valid = false;
+    result = {};
+}
+
+bool WorkspaceSignalTracePreview::isReady() const
+{
+    QMutexLocker lock(&mutex);
+    return result.isValid();
+}
+
+bool WorkspaceSignalTracePreview::containsSource(const QString& pathKey) const
+{
+    QMutexLocker lock(&mutex);
+    return result.snapshot && result.snapshot->fileContentsView().contains(pathKey);
+}
+
+std::unique_ptr<SignalTraceService> SignalTraceService::previewService(const QString& file, const QString& name) const
+{
+    auto token = m_context.preview->request(file, name);
+    if (!token.isValid()) return {};
+    auto scoped = m_context;
+    scoped.preview.reset();
+    scoped.token = std::move(token);
+    return std::make_unique<SignalTraceService>(std::move(scoped));
+}
+
 SignalTraceResolution SignalTraceService::resolve(const SymbolStableKey& key,const QString& name,
     const QString& file,const QString& module,const QString& accessPath) const {
     SignalTraceResolution result;
+    if (m_context.preview) {
+        if (auto service = previewService(key.isValid() ? key.fileName : file, key.isValid() ? key.symbolName : name))
+            return service->resolve(key,name,file,module,accessPath);
+        result.message = QStringLiteral("Analyzing this signal…");
+        return result;
+    }
     if (!m_context.token.snapshot) { result.message=QStringLiteral("Semantic analysis is not available."); return result; }
     const auto& snapshot=*m_context.token.snapshot;
     auto record=snapshot.getSymbolRecordByStableKey(key);
@@ -107,10 +169,10 @@ SignalTraceResolution SignalTraceService::resolve(const SymbolStableKey& key,con
     result.object.sourceHash=source(record.location.fileName)->hash;
     const bool specificAccess=!accessPath.isEmpty() && accessPath!=record.name;
     QSet<QString> objects;
-    for (const auto& edge : snapshot.relationshipsForStableKey(record.stableKey,true)
-                              + snapshot.relationshipsForStableKey(record.stableKey,false)) {
-        if (!edge.signalDependency) continue;
-        if(!specificAccess && edge.signalDependency->kind!=SignalDependencyKind::Identity)continue;
+    SemanticIndexSnapshot::SignalFilter filter{m_context.instancePath,{}};
+    if (!specificAccess) filter.kind = SignalDependencyKind::Identity;
+    for (const auto& edge : snapshot.relationshipsForStableKey(record.stableKey,true,filter)
+                              + snapshot.relationshipsForStableKey(record.stableKey,false,filter)) {
         for (bool from : {true,false}) {
             if(!((from?edge.fromStableKey:edge.toStableKey)==record.stableKey))continue;
             const auto& fact=*edge.signalDependency;
@@ -127,16 +189,18 @@ SignalTraceResolution SignalTraceService::resolve(const SymbolStableKey& key,con
             objects.insert(identity); result.choices.append(object);
         }
     }
+    const auto scopePrefix = m_context.instancePath + '.';
     for (auto it=record.presentation.objectInfoByPath.cbegin();it!=record.presentation.objectInfoByPath.cend();++it) {
         if(specificAccess)break;
         const QString path=it.key();
+        if (objects.contains(path) || (!m_context.instancePath.isEmpty() && !path.startsWith(scopePrefix))) continue;
         QString instance;
         for (auto owner=record.presentation.instanceInfoByPath.cbegin();owner!=record.presentation.instanceInfoByPath.cend();++owner)
             if (path.startsWith(owner.key()+'.') && owner.key().size()>instance.size()) instance=owner.key();
         if (instance.isEmpty()) continue;
         if (!m_context.instancePath.isEmpty() && instance!=m_context.instancePath) continue;
         auto object=result.object; object.instancePath=instance; object.objectPath=path; object.accessPath=record.name;
-        if (!objects.contains(path)) { objects.insert(path); result.choices.append(object); }
+        objects.insert(path); result.choices.append(object);
     }
     std::sort(result.choices.begin(),result.choices.end(),[](const auto& a,const auto& b) { return a.objectPath<b.objectPath; });
     if (result.choices.size()==1) {
@@ -153,9 +217,15 @@ SignalTraceResolution SignalTraceService::resolve(const SymbolStableKey& key,con
 bool SignalTraceService::isSourceCurrent(const QString& file)const{return source(file)->current;}
 bool SignalTraceService::validate(const SignalTraceObject& object,QString* reason) const {
     auto fail=[&](const QString& text) { if (reason) *reason=text; return false; };
-    if (!m_context.token.snapshot || !object.isValid()) return fail(QStringLiteral("No valid semantic target."));
+    if (!object.isValid()) return fail(QStringLiteral("No valid semantic target."));
     if (object.workspaceId!=m_context.workspaceId || object.projectId!=m_context.projectId)
         return fail(QStringLiteral("The target belongs to another workspace or project."));
+    if (m_context.preview) {
+        if (auto service = previewService(object.symbol.fileName, object.symbol.symbolName))
+            return service->validate(object,reason);
+        return fail(QStringLiteral("Analyzing this signal…"));
+    }
+    if (!m_context.token.snapshot) return fail(QStringLiteral("No valid semantic target."));
     const auto& snapshot=*m_context.token.snapshot;
     const auto record=snapshot.getSymbolRecordByStableKey(object.symbol);
     if (!record.isValid()) return fail(QStringLiteral("The declaration no longer matches."));
@@ -166,8 +236,7 @@ bool SignalTraceService::validate(const SignalTraceObject& object,QString* reaso
         bool present=record.presentation.objectInfoByPath.contains(object.objectPath)
             && record.presentation.instanceInfoByPath.contains(object.instancePath)
             && object.objectPath.startsWith(object.instancePath+QLatin1Char('.'));
-        if(!present)for(const auto& edge:snapshot.relationshipsForStableKey(object.symbol,true)){
-            if(!edge.signalDependency)continue;
+        if(!present)for(const auto& edge:snapshot.relationshipsForStableKey(object.symbol,true,{object.instancePath,{}})){
             const auto& fact=*edge.signalDependency;
             if(edge.fromStableKey==object.symbol && fact.fromObject==object.objectPath && fact.fromInstance==object.instancePath){present=true;break;}
         }
@@ -212,6 +281,12 @@ SignalTracePage SignalTraceService::oneHop(const SignalTraceObject& object,Signa
     SignalTracePage result;
     result.subject=object; result.direction=direction; result.semanticRevision=m_context.token.revision;
     if(cancelled && cancelled()){result.status=SignalTraceStatus::Cancelled;return result;}
+    if (m_context.preview) {
+        if (auto service = previewService(object.symbol.fileName, object.symbol.symbolName); service && object.isConcrete())
+            return service->oneHop(object,direction,cursor,pageSize,cancelled);
+        result.limitations << QStringLiteral("Analyzing this signal…");
+        return result;
+    }
     QString reason;
     if (!validate(object,&reason)) { result.status=SignalTraceStatus::Stale; result.limitations << reason; return result; }
     pageSize=qBound(1,pageSize,250);
@@ -219,7 +294,9 @@ SignalTracePage SignalTraceService::oneHop(const SignalTraceObject& object,Signa
     {QMutexLocker lock(&m_pageMutex);if(const auto* cached=m_pages.object(cacheKey))return *cached;}
     const bool outgoing=direction==SignalTraceDirection::Downstream;
     const auto& snapshot=*m_context.token.snapshot;
-    const auto edges=snapshot.relationshipsForStableKey(object.symbol,outgoing);
+    const auto edges=object.isConcrete()
+        ? snapshot.relationshipsForStableKey(object.symbol,outgoing,{object.instancePath,{}})
+        : snapshot.relationshipsForStableKey(object.symbol,outgoing);
     QHash<QString,int> groupIndexes;
     QSet<QString> referenceIds;
     pageSize=qBound(1,pageSize,250);
@@ -279,9 +356,17 @@ SignalTracePage SignalTraceService::references(const SignalTraceObject& object,i
     const std::function<bool()>& cancelled) const {
     SignalTracePage result;
     result.subject=object; result.semanticRevision=m_context.token.revision;
+    if (m_context.preview) {
+        if (cancelled && cancelled()) { result.status=SignalTraceStatus::Cancelled; return result; }
+        if (auto service = previewService(object.symbol.fileName, object.symbol.symbolName); service && object.isConcrete())
+            return service->references(object,cursor,limit,cancelled);
+        result.limitations << QStringLiteral("Analyzing this signal…");
+        return result;
+    }
     QString reason;
     if (!validate(object,&reason)) { result.status=SignalTraceStatus::Stale; result.limitations<<reason; return result; }
-    const auto edges=m_context.token.snapshot->relationshipsForStableKey(object.symbol,true);
+    const auto edges=m_context.token.snapshot->relationshipsForStableKey(object.symbol,true,
+        {object.instancePath,SignalDependencyKind::Reference});
     result.status=object.isConcrete() ? SignalTraceStatus::Ready : SignalTraceStatus::DefinitionOnly;
     QSet<QString> seen;
     limit=qBound(1,limit,2000);

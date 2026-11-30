@@ -57,6 +57,7 @@ public:
     // Core navigation operations
     void setNavigationWidget(NavigationWidget* widget);
     void setNavigationService(NavigationService* service);
+    void setDesignPreviewProvider(std::function<SemanticSnapshotToken(const ProjectSnapshot&)> provider);
     void setActiveView(NavigationView view);
     void setSearchFilter(const QString &filter);
     void setSearchFilter(NavigationView view, const QString& filter);
@@ -170,6 +171,7 @@ private:
         QByteArray designStructureFingerprint;
         QByteArray designAnchorFingerprint;
         std::uint64_t designSnapshotGeneration = 0;
+        std::weak_ptr<const SemanticIndexSnapshot> designSnapshot;
         bool fileListValid = false;
         bool fileHierarchyValid = false;
         bool designHierarchyValid = false;
@@ -254,6 +256,9 @@ private:
     void setupConnections();
     bool updateFileHierarchyData();
     bool updateDesignHierarchyData(bool force = false);
+    std::function<SemanticSnapshotToken(const ProjectSnapshot&)> designPreviewProvider;
+    SemanticSnapshotToken currentDesignSnapshot() const;
+    bool usesDesignSnapshot(const SemanticSnapshotToken& token) const;
     bool shouldRefreshCache() const;
     QStringList getSystemVerilogFiles() const;
     QStringList getFileHierarchyFiles() const;

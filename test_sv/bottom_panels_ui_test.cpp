@@ -31,6 +31,7 @@
 #include <QGraphicsItem>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QSettings>
@@ -190,6 +191,13 @@ private slots:
         QVERIFY(strip->rect().contains(QRect(clear->mapTo(strip,QPoint()),clear->size())));
         QVERIFY(clear->mapTo(strip,QPoint()).x()>strip->width()-90);
         auto* output = window.findChild<QPlainTextEdit*>("activityOutputText"); QVERIFY(output);
+        auto* count = window.findChild<QLabel*>("semanticIndexFileCount"); QVERIFY(count);
+        window.analysisScheduler->workspaceIndexFileProgress(18,31);
+        QVERIFY(count->isVisible());
+        QCOMPARE(count->text(), QStringLiteral("已处理 18/31 个文件"));
+        QVERIFY(!output->toPlainText().contains(count->text()));
+        window.analysisScheduler->workspaceIndexFileProgress(0,0);
+        QVERIFY(count->isHidden());
         ActivityLogService::getInstance()->append("UI test", ActivityLogLevel::Info, "pending clear contract");
         clear->click(); QApplication::processEvents();
         QVERIFY(!output->toPlainText().contains("pending clear contract"));

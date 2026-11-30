@@ -51,6 +51,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include <atomic>
 #include <cmath>
+#include <optional>
 
 namespace {
 constexpr int NodeRole=Qt::UserRole+750,MoreRole=NodeRole+1;
@@ -94,6 +95,8 @@ bool writeFile(const QString& path,const QByteArray& bytes,QString* error) {
 struct SignalTracePanel::Private {
     SignalTracePanel* q;
     SignalTraceContext context;
+    struct RequestedSymbol { QString name, file, module, access; };
+    std::optional<RequestedSymbol> pendingSymbol;
     LiveInsightRequestKey requestKey;
     std::shared_ptr<SignalTraceService> service;
     SignalTraceObject root,selected,feedbackSelected;
@@ -647,19 +650,30 @@ bool SignalTracePanel::event(QEvent* event) {
 void SignalTracePanel::setContext(SignalTraceContext context,LiveInsightRequestKey key) {
     const bool changed=context.workspaceId!=d->context.workspaceId || context.projectId!=d->context.projectId;
     if (!changed && context.token.revision==d->context.token.revision && context.token.snapshot==d->context.token.snapshot
-        && context.currentSourceHashes==d->context.currentSourceHashes) return;
+        && context.currentSourceHashes==d->context.currentSourceHashes && context.instancePath==d->context.instancePath
+        && context.preview==d->context.preview && context.previewReady==d->context.previewReady) return;
     d->invalidate(); d->context=std::move(context); d->requestKey=std::move(key); d->service=std::make_shared<SignalTraceService>(d->context);
     if(changed){clearTarget();d->history.clear();d->historyIndex=-1;d->choices.clear();d->instance->clear();d->historyButtons();}
-    else if(d->root.isValid()) {d->remember(); d->restoreExpanded=d->history.value(d->historyIndex).expanded;d->rebuild(d->root);}
+    else if (d->pendingSymbol) {
+        auto target = *d->pendingSymbol;
+        showForSymbol(target.name,target.file,target.module,target.access);
+    } else if(d->root.isValid()) {d->remember(); d->restoreExpanded=d->history.value(d->historyIndex).expanded;d->rebuild(d->root);}
 }
 void SignalTracePanel::showForSymbol(const QString& name,const QString& file,const QString& module,const QString& access) {
     if(!d->service){d->message("Semantic analysis is not available.");return;}
     const auto result=d->service->resolve({},name,file,module,access); d->choices=result.choices;
     {QSignalBlocker blocker(d->instance);d->instance->clear();for(const auto& choice:d->choices)d->instance->addItem(choice.instancePath);d->instance->setCurrentIndex(result.status==SignalTraceStatus::Ready ? 0 : -1);}
-    if(result.object.isValid())showObject(result.object); else clearTarget();
+    if(result.object.isValid())showObject(result.object); else {
+        clearTarget();
+        const auto& snapshot = d->context.token.snapshot;
+        if (result.status == SignalTraceStatus::Unavailable
+            && (d->context.preview || !snapshot || snapshot->symbolRecordCount() == 0))
+            d->pendingSymbol = Private::RequestedSymbol{name,file,module,access};
+    }
     if(!result.message.isEmpty())d->message(result.message);
 }
 void SignalTracePanel::showObject(const SignalTraceObject& object,bool recordHistory) {
+    d->pendingSymbol.reset();
     if(!object.isValid())return; d->remember();
     if(recordHistory && (d->historyIndex<0 || d->history[d->historyIndex].root.id()!=object.id())) {
         while(d->history.size()>d->historyIndex+1)d->history.removeLast();
@@ -669,6 +683,7 @@ void SignalTracePanel::showObject(const SignalTraceObject& object,bool recordHis
     d->rebuild(object);
 }
 void SignalTracePanel::clearTarget() {
+    d->pendingSymbol.reset();
     d->invalidate();d->root={};d->selected={};d->feedbackSelected={};d->feedbackReady=false;d->referenceCache.clear();d->referenceSubject.clear();d->referenceNotice.clear();d->feedbackNotice.clear();d->feedbackDetails.clear();for(auto& limits:d->queryLimitations)limits.clear();for(auto& notice:d->notices)notice.clear();d->nodes.clear();for(auto* tree:d->trees)tree->clear();
     d->heat->setReferences({});d->showDetails({});d->cycleScene->clear();d->feedback={};d->title->setText("Signal Trace");d->message("Select a signal to begin.");
 }
@@ -678,7 +693,7 @@ void SignalTracePanel::refresh() {
     for(const auto& choice:result.choices)if(choice.objectPath==d->root.objectPath){showObject(choice,false);return;}
     if(!d->root.isConcrete() && result.object.isValid())showObject(result.object,false);else d->message("The saved declaration or instance is unavailable; select the signal again.");
 }
-void SignalTracePanel::cancel(){d->invalidate();d->message("Cancelled. Expand a branch or refresh to continue.");}
+void SignalTracePanel::cancel(){d->pendingSymbol.reset();d->invalidate();d->message("Cancelled. Expand a branch or refresh to continue.");}
 void SignalTracePanel::setHeatmapMode(bool enabled){d->mode->setCurrentIndex(enabled?1:0);}
 void SignalTracePanel::setNavigationHandler(std::function<bool(const SignalTraceEvidence&)> handler){d->navigation=std::move(handler);}
 void SignalTracePanel::setStatusMessageHandler(std::function<void(const QString&,int)> handler){d->statusMessage=std::move(handler);}

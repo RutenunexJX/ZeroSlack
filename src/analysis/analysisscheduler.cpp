@@ -110,6 +110,16 @@ void AnalysisScheduler::setProjectModel(ProjectModel* model)
         onProjectChanged(projectModel->snapshot());
 }
 
+SemanticSnapshotToken AnalysisScheduler::workspaceDesignSnapshot(const ProjectSnapshot& project) const
+{
+    return symbolAnalyzer ? symbolAnalyzer->workspaceDesignSnapshot(project) : SemanticSnapshotToken{};
+}
+
+std::shared_ptr<WorkspaceSignalTracePreview> AnalysisScheduler::workspaceTracePreview(const ProjectSnapshot& project) const
+{
+    return symbolAnalyzer ? symbolAnalyzer->workspaceTracePreview(project) : nullptr;
+}
+
 void AnalysisScheduler::setSymbolAnalyzer(SymbolAnalyzer* analyzer)
 {
     if (shuttingDown)
@@ -121,6 +131,9 @@ void AnalysisScheduler::setSymbolAnalyzer(SymbolAnalyzer* analyzer)
     standaloneAnalysisRevisions.clear();
     symbolAnalyzer = analyzer;
     if (symbolAnalyzer) {
+        connect(symbolAnalyzer, &SymbolAnalyzer::workspaceDesignChanged, this, &AnalysisScheduler::workspaceDesignChanged);
+        connect(symbolAnalyzer, &SymbolAnalyzer::workspaceSignalTraceChanged, this, &AnalysisScheduler::workspaceSignalTraceChanged);
+        connect(symbolAnalyzer, &SymbolAnalyzer::workspaceIndexFileProgress, this, &AnalysisScheduler::workspaceIndexFileProgress);
         connect(symbolAnalyzer, &SymbolAnalyzer::semanticInputWatchPathsChanged,
                 this, &AnalysisScheduler::semanticInputWatchPathsChanged);
         connect(symbolAnalyzer, &SymbolAnalyzer::semanticInputsChecked, this,

@@ -5,6 +5,7 @@
 #include <QStringList>
 
 class ActivityLogService;
+class QLabel;
 class QPlainTextEdit;
 class QAction;
 
@@ -15,12 +16,14 @@ public:
 
     QDockWidget* dock() const { return activityDock; }
     QAction* clearAction() const { return clearLogAction; }
+    void setIndexFileProgress(int processed, int total);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     QDockWidget* activityDock = nullptr;
+    QLabel* fileProgress = nullptr;
     QPlainTextEdit* outputText = nullptr;
     QAction* clearLogAction = nullptr;
     ActivityLogService* service = nullptr;

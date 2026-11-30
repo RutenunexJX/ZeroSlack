@@ -202,7 +202,9 @@ DesignHierarchyReport HierarchyService::buildAutomaticDesignHierarchy(
         }
         addEdge(owner, std::move(edge));
     }
-    QHash<QString, SemanticFileDependencyFacts> syntax;
+    const auto snapshot = semanticIndex()->snapshotToken().snapshot;
+    const auto* dependencies = snapshot ? snapshot->dependencyGraph() : nullptr;
+    auto syntax = dependencies ? dependencies->fileFacts() : QHash<QString, SemanticFileDependencyFacts>();
     for (const auto& id : order) {
         if (stopped()) return {};
         const auto parent = definitions[id].record;
@@ -228,10 +230,13 @@ DesignHierarchyReport HierarchyService::buildAutomaticDesignHierarchy(
             if (!known && !edge.type.isEmpty()) addEdge(id, std::move(edge));
         }
         const auto source = parent.location.fileName;
-        if (!syntax.contains(source)) syntax.insert(source, SemanticDependencyGraph::extractFacts(
-            source, semanticIndex()->getCachedFileContent(source), cancelled));
-        definitions[id].incomplete |= syntax[source].parseError;
-        for (const auto& fact : syntax[source].moduleInstantiations) {
+        const auto sourceKey = fileKey(source);
+        auto facts = syntax.constFind(sourceKey);
+        if (facts == syntax.cend())
+            facts = syntax.insert(sourceKey, SemanticDependencyGraph::extractFacts(
+                source, semanticIndex()->getCachedFileContent(source), cancelled));
+        definitions[id].incomplete |= facts->parseError;
+        for (const auto& fact : facts->moduleInstantiations) {
             if (fact.ownerName != parent.name) continue;
             if (childAnchors[id].contains(fact.instanceName + QChar(0x1f) + fact.targetName
                 + ':' + QString::number(fact.sourceLine))) continue;
@@ -285,6 +290,8 @@ DesignHierarchyReport HierarchyService::buildAutomaticDesignHierarchy(
         DesignHierarchyNode node;
         node.isTop = true; node.instanceName = node.instancePath = node.moduleType = node.rootModule = value.record.name;
         node.projectId = *it; node.expanded = false;
+        node.independentModuleRoot = !cycleRoots.contains(*it) && !value.incomplete
+            && value.record.declarationKind == SymbolTaxonomy::DeclarationKind::Module;
         if (cycleRoots.contains(*it)) node.status = QStringLiteral("Cyclic component; no independent root");
         else if (value.incomplete) node.status = QStringLiteral("Analysis incomplete; root ownership is provisional");
         else node.status = QStringLiteral("Independent definition");

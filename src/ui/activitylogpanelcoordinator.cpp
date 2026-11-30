@@ -7,6 +7,7 @@
 
 #include <QHBoxLayout>
 #include <QEvent>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QAction>
 #include <QScrollBar>
@@ -21,6 +22,12 @@ ActivityLogPanelCoordinator::ActivityLogPanelCoordinator(QWidget* parent)
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(8, 3, 8, 3);
     layout->setSpacing(0);
+
+    fileProgress = UiControls::label(panel);
+    fileProgress->setObjectName(QStringLiteral("semanticIndexFileCount"));
+    UiTypography::apply(fileProgress, UiTypography::Role::Body);
+    fileProgress->hide();
+    layout->addWidget(fileProgress);
 
     outputText = UiControls::readOnlyText(panel);
     outputText->setObjectName(QStringLiteral("activityOutputText"));
@@ -85,6 +92,16 @@ ActivityLogPanelCoordinator::ActivityLogPanelCoordinator(QWidget* parent)
                      &QAction::triggered,
                      service,
                      &ActivityLogService::clear);
+}
+
+void ActivityLogPanelCoordinator::setIndexFileProgress(int processed, int total)
+{
+    if (total <= 0) {
+        fileProgress->hide();
+        return;
+    }
+    fileProgress->setText(tr("已处理 %1/%2 个文件").arg(processed).arg(total));
+    fileProgress->show();
 }
 
 void ActivityLogPanelCoordinator::appendExistingEvents()

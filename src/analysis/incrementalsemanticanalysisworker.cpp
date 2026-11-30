@@ -1,4 +1,5 @@
 #include "incrementalsemanticanalysisworker.h"
+#include <zeroslack/semantic/signaltraceservice.h>
 #include "triviapositionmap.h"
 
 #include "incrementalanalysisplanservice.h"
@@ -6,6 +7,7 @@
 #include "semanticindexsnapshot.h"
 #include "semanticsourceremap.h"
 #include "slangmanager.h"
+#include "../semantic/slangsignalcapture.h"
 #include "smartrelationshipbuilder.h"
 #include "symbolanalyzerworkspace.h"
 
@@ -104,13 +106,17 @@ QList<EffectiveValueFact> factsWithRevisions(
 }
 
 QList<SemanticRelationship> semanticRelationships(
-    const QVector<RelationshipToAdd>& relationships)
+    const QVector<RelationshipToAdd>& relationships, SlangSignalBindings* bindings)
 {
     QList<SemanticRelationship> result;
     result.reserve(relationships.size());
-    for (const RelationshipToAdd& relationship : relationships) {
-        if (relationship.fromId < 0 || relationship.toId < 0)
+    const auto insertion = bindings ? bindings->insertAt : 0;
+    for (qsizetype i = 0; i < relationships.size(); ++i) {
+        const auto& relationship = relationships.at(i);
+        if (relationship.fromId < 0 || relationship.toId < 0) {
+            if (bindings && i < insertion) --bindings->insertAt;
             continue;
+        }
         SemanticRelationship item;
         item.fromId = relationship.fromId;
         item.toId = relationship.toId;
@@ -142,6 +148,152 @@ std::uint64_t documentRevisionForFile(
     return 0;
 }
 
+struct WorkspaceSymbolAssembly {
+    QHash<QString, QString> contents;
+    QStringList removedIncludes;
+    SemanticIndexSnapshot snapshot;
+};
+
+std::optional<WorkspaceSymbolAssembly> prepareWorkspaceSymbols(SlangWorkspaceAnalysis& structure,
+    const SemanticInputCapture& input, const SemanticIndexSnapshot* baseSnapshot,
+    const SemanticAnalysisInput* baseInput, WorkspaceAnalysisResult& result, const std::function<bool()>& cancelled)
+{
+    WorkspaceSymbolAssembly assembly;
+    const auto& request = result.request;
+    // Only buffers actually used by this compilation become semantic files.
+    // The input envelope also retains negative lookup observations for reuse
+    // validation, without publishing those candidates as empty source files.
+    assembly.contents = input.contents();
+    QStringList assemblyFiles = result.incrementalPlan.compilationFiles;
+    QSet<QString> rootKeys;
+    for (const QString& file : assemblyFiles)
+        rootKeys.insert(normalizedWorkerPath(file));
+    QStringList includedFiles;
+    for (auto it = structure.includesByFile.cbegin(); it != structure.includesByFile.cend(); ++it)
+        if (!rootKeys.contains(it.key()))
+            includedFiles.append(it.key());
+    includedFiles.sort(Qt::CaseSensitive);
+    assemblyFiles.append(includedFiles);
+    for (const QString& file : includedFiles) {
+        if (!result.incrementalPlan.affectedFiles.contains(file))
+            result.incrementalPlan.affectedFiles.append(file);
+        if (!result.incrementalPlan.relationshipFiles.contains(file))
+            result.incrementalPlan.relationshipFiles.append(file);
+    }
+    if (baseSnapshot) {
+        for (const QString& file : baseSnapshot->symbolFiles()) {
+            // A normal delta owns its captured scope, not every row currently
+            // visible. Only workspace activation/configuration removes all.
+            const bool belongsToScope = result.incrementalPlan.authoritativeWorkspaceReplace
+                || (baseInput && baseInput->sources.contains(file)
+                    && baseInput->sources.value(file).readable);
+            if (belongsToScope && !rootKeys.contains(file) && !structure.includesByFile.contains(file)) {
+                assembly.removedIncludes.append(file);
+                result.incrementalPlan.affectedFiles.append(file);
+                result.incrementalPlan.relationshipFiles.append(file);
+            }
+        }
+    }
+    QElapsedTimer stageTimer;
+    stageTimer.start();
+    WorkspaceAnalysisResult grouped =
+        SymbolAnalyzerWorkspace::buildWorkspaceAnalysisResult(
+            assemblyFiles, std::move(structure.symbols), std::move(structure.effectiveFacts), cancelled, assembly.contents);
+    result.resultAssemblyMs = stageTimer.elapsed();
+    if (cancelled() || grouped.cancelled)
+        return {};
+
+    const auto& allDiagnostics = structure.diagnostics;
+
+    QList<SemanticFileSymbolUpdate> updates;
+    for (const QString& file : assembly.removedIncludes) {
+        SemanticFileSymbolUpdate removal;
+        removal.fileName = file;
+        removal.removed = true;
+        updates.append(std::move(removal));
+        result.effectiveFactsByFile.insert(file, {});
+        result.effectiveContentFingerprintsByFile.insert(file,
+            EffectiveValueService::documentContentFingerprint({}));
+    }
+    QList<SemanticDiagnostic> affectedDiagnostics;
+    QSet<QString> affectedFileKeys;
+    affectedFileKeys.reserve(result.incrementalPlan.affectedFiles.size());
+    for (const QString& fileName : result.incrementalPlan.affectedFiles)
+        affectedFileKeys.insert(normalizedWorkerPath(fileName));
+    for (WorkspaceFileAnalysis& fileResult : grouped.files) {
+        if (!affectedFileKeys.contains(normalizedWorkerPath(fileResult.fileName))) {
+            continue;
+        }
+        const std::uint64_t documentRevision =
+            documentRevisionForFile(request, fileResult.fileName);
+        SemanticFileSymbolUpdate update;
+        update.fileName = fileResult.fileName;
+        update.content = fileResult.content;
+        update.symbolRecords = recordsWithRevisions(
+            std::move(fileResult.symbolRecords),
+            result.analysisRevision,
+            documentRevision);
+        result.totalSymbols += update.symbolRecords.size();
+        updates.append(std::move(update));
+
+        result.effectiveFactsByFile.insert(
+            fileResult.fileName,
+            factsWithRevisions(
+                std::move(fileResult.effectiveValueFacts),
+                result.analysisRevision,
+                documentRevision));
+        result.effectiveContentFingerprintsByFile.insert(
+            fileResult.fileName,
+            EffectiveValueService::documentContentFingerprint(
+                fileResult.content));
+    }
+    for (const SemanticDiagnostic& diagnostic : allDiagnostics) {
+        if (affectedFileKeys.contains(normalizedWorkerPath(diagnostic.fileName))) {
+            SemanticDiagnostic current = diagnostic;
+            current.computationRevision = result.analysisRevision;
+            current.documentRevision =
+                documentRevisionForFile(request, diagnostic.fileName);
+            affectedDiagnostics.append(std::move(current));
+        }
+    }
+    result.diagnostics = affectedDiagnostics;
+
+    const SemanticIndexSnapshot emptySnapshot =
+        SemanticIndexSnapshot::fromSymbolRecords({}, {}, {}, {});
+    const SemanticIndexSnapshot& base =
+        result.incrementalPlan.authoritativeWorkspaceReplace || !baseSnapshot
+        ? emptySnapshot
+        : *baseSnapshot;
+    assembly.snapshot = base.withReplacedFiles(
+        updates,
+        result.incrementalPlan.affectedFiles,
+        affectedDiagnostics,
+        result.incrementalPlan.relationshipFiles,
+        {});
+
+    // Include buffers are now complete, including indirect and macro-generated
+    // includes. Extract dependency facts from exactly the bytes Slang saw.
+    QHash<QString, QString> semanticContents;
+    for (const QString& file : assemblyFiles) {
+        const QString key = normalizedWorkerPath(file);
+        semanticContents.insert(key, assembly.contents.value(key));
+    }
+    QStringList changedSources = assembly.removedIncludes;
+    const auto knownFacts = result.dependencyGraph.fileFacts();
+    for (auto it = semanticContents.cbegin(); it != semanticContents.cend(); ++it)
+        if (!knownFacts.contains(it.key()))
+            changedSources.append(it.key());
+    for (auto it = knownFacts.cbegin(); it != knownFacts.cend(); ++it)
+        if (!semanticContents.contains(it.key()) && !changedSources.contains(it.key()))
+            changedSources.append(it.key());
+    result.dependencyGraph = result.dependencyGraph.withUpdatedFiles(request.project, semanticContents, changedSources, cancelled)
+        .withObservedIncludes(structure.includesByFile);
+    assembly.snapshot = assembly.snapshot.withDependencyGraph(result.dependencyGraph);
+
+    if (cancelled()) return {};
+    return assembly;
+}
+
 void prepareRelationshipDelta(WorkspaceAnalysisResult* result)
 {
     if (!result || !result->preparedSnapshot)
@@ -156,8 +308,18 @@ void prepareRelationshipDelta(WorkspaceAnalysisResult* result)
         SymbolRelationshipEngine::PreparedRelationshipState>();
     result->preparedRelationshipState->snapshot = result->preparedSnapshot;
     result->relationshipDeltaPrepared = true;
-    result->relationshipStateBuildMs = timer.elapsed();
+    result->relationshipStateBuildMs += timer.elapsed();
 }
+}
+
+WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
+    const SemanticAnalysisRequest& request, std::shared_ptr<const SemanticIndexSnapshot> baseSnapshot,
+    const SemanticDependencyGraph& dependencyGraph, const std::function<bool()>& isCancelled,
+    std::shared_ptr<const SemanticAnalysisInput> baseInput,
+    std::shared_ptr<const PublishedWorkspaceSemanticState> retainedState)
+{
+    return analyze(request, std::move(baseSnapshot), dependencyGraph, isCancelled,
+                   std::move(baseInput), std::move(retainedState), {});
 }
 
 WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
@@ -166,7 +328,30 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
     const SemanticDependencyGraph& dependencyGraph,
     const std::function<bool()>& isCancelled,
     std::shared_ptr<const SemanticAnalysisInput> baseInput,
-    std::shared_ptr<const PublishedWorkspaceSemanticState> retainedState)
+    std::shared_ptr<const PublishedWorkspaceSemanticState> retainedState,
+    const std::function<void(std::shared_ptr<const SemanticIndexSnapshot>)>& designReady)
+{
+    return analyze(originalRequest, std::move(baseSnapshot), dependencyGraph, isCancelled,
+                   std::move(baseInput), std::move(retainedState), designReady, {});
+}
+
+WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
+    const SemanticAnalysisRequest& originalRequest, std::shared_ptr<const SemanticIndexSnapshot> baseSnapshot,
+    const SemanticDependencyGraph& dependencyGraph, const std::function<bool()>& isCancelled,
+    std::shared_ptr<const SemanticAnalysisInput> baseInput, std::shared_ptr<const PublishedWorkspaceSemanticState> retainedState,
+    const std::function<void(std::shared_ptr<const SemanticIndexSnapshot>)>& designReady,
+    const WorkspaceSignalTraceCallbacks& trace)
+{
+    return analyze(originalRequest, std::move(baseSnapshot), dependencyGraph, isCancelled,
+                   std::move(baseInput), std::move(retainedState), designReady, trace, {});
+}
+
+WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
+    const SemanticAnalysisRequest& originalRequest, std::shared_ptr<const SemanticIndexSnapshot> baseSnapshot,
+    const SemanticDependencyGraph& dependencyGraph, const std::function<bool()>& isCancelled,
+    std::shared_ptr<const SemanticAnalysisInput> baseInput, std::shared_ptr<const PublishedWorkspaceSemanticState> retainedState,
+    const std::function<void(std::shared_ptr<const SemanticIndexSnapshot>)>& designReady,
+    const WorkspaceSignalTraceCallbacks& trace, const std::function<void(int, int)>& fileProgress)
 {
     SemanticAnalysisRequest request = originalRequest;
     QElapsedTimer workerTimer;
@@ -326,14 +511,15 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
 
     // Reject before dependency extraction, computation registration or Slang.
     // Even the ordinary trivia path must never publish a fallback position map.
+    std::optional<TriviaPositionMap> positions;
+    if (classification.impact == SemanticChangeImpact::TriviaOnly)
+        positions.emplace(oldText, newText, classification.delta);
     if ((request.triviaOnlyGate
          && (semanticChangedFiles.size() != 1
              || classification.impact != SemanticChangeImpact::TriviaOnly
              || classification.oldTreeHasErrors
              || classification.newTreeHasErrors))
-        || (classification.impact == SemanticChangeImpact::TriviaOnly
-            && !TriviaPositionMap(oldText, newText, classification.delta)
-                    .isCompatible())) {
+        || (positions && !positions->isCompatible())) {
         result.disposition =
             SemanticAnalysisRequestDisposition::TriviaGateRejected;
         return finish();
@@ -351,13 +537,14 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
         return finishCancelled();
 
     if (result.incrementalPlan.impact == SemanticChangeImpact::TriviaOnly) {
-        if (!baseSnapshot) {
+        if (!baseSnapshot || !positions) {
             result.error = QStringLiteral(
                 "Trivia remap requires an authoritative snapshot");
             return finish();
         }
         const std::uint64_t revision =
             documentRevisionForFile(request, request.triggerFile);
+        if (fileProgress) fileProgress(0, 1);
         // Capture the previously published facts before registering the new
         // computation revision; registration intentionally makes older facts
         // stale for normal semantic recomputation.
@@ -371,24 +558,22 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
         }
         result.analysisRevision = computationRevision;
         result.request.computationRevision = computationRevision;
-        result.preparedSnapshot = SemanticSourceRemapper::remapSnapshot(
+        result.preparedSnapshot = SemanticSourceRemapper::remapCompatibleSnapshot(
             baseSnapshot,
             request.triggerFile,
             oldText,
             newText,
-            classification.delta,
+            *positions,
             revision,
-            computationRevision);
+            computationRevision,
+            facts);
+        if (result.preparedSnapshot)
+            result.preparedSnapshot = std::make_shared<const SemanticIndexSnapshot>(
+                result.preparedSnapshot->withDependencyGraph(nextGraph));
         result.effectiveFactsByFile.insert(
             request.triggerFile,
             factsWithRevisions(
-                SemanticSourceRemapper::remapEffectiveFacts(
-                    std::move(facts),
-                    request.triggerFile,
-                    oldText,
-                    newText,
-                    classification.delta,
-                    revision),
+                std::move(facts),
                 computationRevision,
                 revision));
         result.effectiveContentFingerprintsByFile.insert(
@@ -404,6 +589,7 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
         }
         result.input = input.seal();
         prepareRelationshipDelta(&result);
+        if (fileProgress) fileProgress(1, 1);
         return finish();
     }
 
@@ -424,137 +610,93 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
     result.incrementalPlan.compilationContextReason = QStringLiteral(
         "Preserve the existing ordered Slang compilation unit; publish only affected shards");
     result.slangInvoked = !result.incrementalPlan.compilationFiles.isEmpty();
+    const int plannedFiles = result.incrementalPlan.relationshipFiles.size();
+    if (fileProgress && plannedFiles > 0) fileProgress(0, plannedFiles);
 
     QElapsedTimer stageTimer;
     stageTimer.start();
     SlangManager slang;
+    SlangSignalCaptures captures;
+    const auto compileStartedMs = workerTimer.elapsed();
+    std::optional<WorkspaceSymbolAssembly> assembly;
+
+    QHash<QString, QVector<RelationshipToAdd>> instanceRows;
+    SlangDesignReady prepareDesign;
+    SlangTracePriority tracePriority;
+    const auto prepareSymbols = [&](SlangWorkspaceAnalysis& structure) {
+        if (!assembly && !cancelled())
+            assembly = prepareWorkspaceSymbols(structure, input, baseSnapshot.get(), baseInput.get(), result, cancelled);
+    };
+    if ((designReady || trace.requests) && result.incrementalPlan.authoritativeWorkspaceReplace && request.project.sourceDiscoveryComplete) {
+        prepareDesign = [&](SlangWorkspaceAnalysis& structure, const QVector<ModuleInstantiationInfo>& instances) {
+            prepareSymbols(structure);
+            if (!assembly) return;
+            const auto& preliminary = assembly->snapshot;
+            QHash<QString, QVector<ModuleInstantiationInfo>> byFile;
+            for (const auto& instance : instances)
+                byFile[normalizedWorkerPath(instance.sourceRange.fileName)].append(instance);
+            SmartRelationshipBuilder builder(nullptr, &slang,
+                [&](const QString& file) { return preliminary.getSymbolRecords(file); });
+            QList<SemanticRelationship> relationships;
+            for (const auto& file : result.incrementalPlan.relationshipFiles) {
+                if (cancelled()) return;
+                const auto key = normalizedWorkerPath(file);
+                auto rows = builder.computeModuleInstantiations(file, preliminary, byFile.value(key));
+                relationships.append(semanticRelationships(rows, nullptr));
+                instanceRows.insert(key, std::move(rows));
+            }
+            if (designReady && !cancelled() && input.stillMatchesDisk(cancelled))
+                designReady(std::make_shared<const SemanticIndexSnapshot>(
+                    preliminary.withAdditionalRelationships(relationships)
+                               .withDiagnosticDisplayLimit(request.runtimePolicy.normalized().maxDiagnostics)));
+        };
+        if (trace.requests && trace.ready) {
+            tracePriority.prepareSymbols = prepareSymbols;
+            tracePriority.takeRequested = [&] { return trace.requests->takeRequested(); };
+            auto publishTrace = [&](const SignalTraceSelection& selected, const SlangSignalCaptures& captured,
+                                    const SemanticIndexSnapshot& symbols) {
+                if (cancelled()) return;
+                auto indexed = symbols;
+                SmartRelationshipBuilder builder(nullptr, &slang,
+                    [&](const QString& file) { return symbols.getSymbolRecords(file); });
+                for (const QString& file : result.incrementalPlan.relationshipFiles) {
+                    if (cancelled()) return;
+                    const auto found = captured.value(normalizedWorkerPath(file));
+                    if (!found) continue;
+                    SlangSignalBindings binding{*found};
+                    builder.bindSignalDeclarations(file, symbols, binding);
+                    if (binding.handles.size() != qsizetype(found->declarations.size())) return;
+                    indexed = indexed.withCapturedSignalRelationships(file, {}, 0, found->rows, binding.handles);
+                }
+                if (!cancelled() && input.stillMatchesDisk(cancelled))
+                    trace.ready(selected, std::make_shared<const SemanticIndexSnapshot>(std::move(indexed)));
+            };
+            tracePriority.ready = [&,publishTrace](const SignalTraceSelection& selected, const SlangSignalCaptures& captured) {
+                if (assembly) publishTrace(selected,captured,assembly->snapshot);
+            };
+            tracePriority.declarationsReady = [&,publishTrace](const SignalTraceSelection& selected,
+                const SlangSignalCaptures& captured, QList<SemanticSymbolRecord> records) {
+                if (!cancelled()) publishTrace(selected,captured,SemanticIndexSnapshot::fromSymbolRecords(
+                    std::move(records),{},{},input.contents()));
+            };
+        }
+    }
     auto compiled = slang.analyzeCapturedWorkspace(input,
         result.incrementalPlan.compilationFiles, request.project.includeDirs,
-        request.project.defines, request.project.topModule, cancelled);
-    if (compiled.cancelled)
-        return finishCancelled();
+        request.project.defines, request.project.topModule, cancelled, {}, &captures, prepareDesign,
+        tracePriority.ready ? &tracePriority : nullptr,
+        baseSnapshot && !result.incrementalPlan.authoritativeWorkspaceReplace
+            && result.incrementalPlan.impact == SemanticChangeImpact::LocalBody
+            ? result.incrementalPlan.affectedFiles : QStringList{});
+    if (compiled.cancelled || cancelled()) return finishCancelled();
     if (!compiled.error.isEmpty()) {
         result.error = compiled.error;
         return finish();
     }
-    const auto& allRecords = compiled.symbols;
-    const auto& allFacts = compiled.effectiveFacts;
-    result.symbolExtractionMs = stageTimer.elapsed();
-    if (cancelled())
-        return finishCancelled();
-
-    // Only buffers actually used by this compilation become semantic files.
-    // The input envelope also retains negative lookup observations for reuse
-    // validation, without publishing those candidates as empty source files.
-    const auto compilationContents = input.contents();
-    QStringList assemblyFiles = result.incrementalPlan.compilationFiles;
-    QSet<QString> rootKeys;
-    for (const QString& file : assemblyFiles)
-        rootKeys.insert(normalizedWorkerPath(file));
-    QStringList includedFiles;
-    for (auto it = compiled.includesByFile.cbegin(); it != compiled.includesByFile.cend(); ++it)
-        if (!rootKeys.contains(it.key()))
-            includedFiles.append(it.key());
-    includedFiles.sort(Qt::CaseSensitive);
-    assemblyFiles.append(includedFiles);
-    for (const QString& file : includedFiles) {
-        if (!result.incrementalPlan.affectedFiles.contains(file))
-            result.incrementalPlan.affectedFiles.append(file);
-        if (!result.incrementalPlan.relationshipFiles.contains(file))
-            result.incrementalPlan.relationshipFiles.append(file);
-    }
-    QStringList removedIncludes;
-    if (baseSnapshot) {
-        for (const QString& file : baseSnapshot->symbolFiles()) {
-            // A normal delta owns its captured scope, not every row currently
-            // visible. Only workspace activation/configuration removes all.
-            const bool belongsToScope = result.incrementalPlan.authoritativeWorkspaceReplace
-                || (baseInput && baseInput->sources.contains(file)
-                    && baseInput->sources.value(file).readable);
-            if (belongsToScope && !rootKeys.contains(file) && !compiled.includesByFile.contains(file)) {
-                removedIncludes.append(file);
-                result.incrementalPlan.affectedFiles.append(file);
-                result.incrementalPlan.relationshipFiles.append(file);
-            }
-        }
-    }
-    stageTimer.restart();
-    WorkspaceAnalysisResult grouped =
-        SymbolAnalyzerWorkspace::buildWorkspaceAnalysisResult(
-            assemblyFiles, allRecords, allFacts, cancelled, compilationContents);
-    result.resultAssemblyMs = stageTimer.elapsed();
-    if (cancelled() || grouped.cancelled)
-        return finishCancelled();
-
-    const auto& allDiagnostics = compiled.diagnostics;
-
-    QList<SemanticFileSymbolUpdate> updates;
-    for (const QString& file : removedIncludes) {
-        SemanticFileSymbolUpdate removal;
-        removal.fileName = file;
-        removal.removed = true;
-        updates.append(std::move(removal));
-        result.effectiveFactsByFile.insert(file, {});
-        result.effectiveContentFingerprintsByFile.insert(file,
-            EffectiveValueService::documentContentFingerprint({}));
-    }
-    QList<SemanticDiagnostic> affectedDiagnostics;
-    QSet<QString> affectedFileKeys;
-    affectedFileKeys.reserve(result.incrementalPlan.affectedFiles.size());
-    for (const QString& fileName : result.incrementalPlan.affectedFiles)
-        affectedFileKeys.insert(normalizedWorkerPath(fileName));
-    for (WorkspaceFileAnalysis& fileResult : grouped.files) {
-        if (!affectedFileKeys.contains(normalizedWorkerPath(fileResult.fileName))) {
-            continue;
-        }
-        const std::uint64_t documentRevision =
-            documentRevisionForFile(request, fileResult.fileName);
-        SemanticFileSymbolUpdate update;
-        update.fileName = fileResult.fileName;
-        update.content = fileResult.content;
-        update.symbolRecords = recordsWithRevisions(
-            std::move(fileResult.symbolRecords),
-            computationRevision,
-            documentRevision);
-        result.totalSymbols += update.symbolRecords.size();
-        updates.append(std::move(update));
-
-        result.effectiveFactsByFile.insert(
-            fileResult.fileName,
-            factsWithRevisions(
-                std::move(fileResult.effectiveValueFacts),
-                computationRevision,
-                documentRevision));
-        result.effectiveContentFingerprintsByFile.insert(
-            fileResult.fileName,
-            EffectiveValueService::documentContentFingerprint(
-                fileResult.content));
-    }
-    for (const SemanticDiagnostic& diagnostic : allDiagnostics) {
-        if (affectedFileKeys.contains(normalizedWorkerPath(diagnostic.fileName))) {
-            SemanticDiagnostic current = diagnostic;
-            current.computationRevision = computationRevision;
-            current.documentRevision =
-                documentRevisionForFile(request, diagnostic.fileName);
-            affectedDiagnostics.append(std::move(current));
-        }
-    }
-    result.diagnostics = affectedDiagnostics;
-
-    const SemanticIndexSnapshot emptySnapshot =
-        SemanticIndexSnapshot::fromSymbolRecords({}, {}, {}, {});
-    const SemanticIndexSnapshot& base =
-        result.incrementalPlan.authoritativeWorkspaceReplace || !baseSnapshot
-        ? emptySnapshot
-        : *baseSnapshot;
-    SemanticIndexSnapshot preliminary = base.withReplacedFiles(
-        updates,
-        result.incrementalPlan.affectedFiles,
-        affectedDiagnostics,
-        result.incrementalPlan.relationshipFiles,
-        {});
-
-    const auto& infoByFile = compiled.relationships;
+    result.symbolExtractionMs = workerTimer.elapsed() - compileStartedMs;
+    if (!assembly) assembly = prepareWorkspaceSymbols(compiled, input, baseSnapshot.get(), baseInput.get(), result, cancelled);
+    if (!assembly) return finishCancelled();
+    const auto& preliminary = assembly->snapshot;
 
     stageTimer.restart();
     SmartRelationshipBuilder relationshipBuilder(
@@ -563,53 +705,48 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
         [&preliminary](const QString& fileName) {
             return preliminary.getSymbolRecords(fileName);
         });
-    const auto contentsByKey = indexByNormalizedPath(compilationContents);
-    const auto infoByKey = indexByNormalizedPath(infoByFile);
-    const RelationshipExtractionInfo emptyRelationshipInfo;
-    QList<SemanticRelationship> newRelationships;
+    const auto contentsByKey = indexByNormalizedPath(assembly->contents);
+    auto indexed = preliminary;
+    const int totalFiles = result.incrementalPlan.relationshipFiles.size();
+    if (fileProgress && totalFiles != plannedFiles) fileProgress(0, totalFiles);
+    int processedFiles = 0;
     for (const QString& fileName : result.incrementalPlan.relationshipFiles) {
         if (cancelled()) {
             relationshipBuilder.cancelAnalysis();
             return finishCancelled();
         }
         const QString fileKey = normalizedWorkerPath(fileName);
-        if (removedIncludes.contains(fileKey))
+        if (assembly->removedIncludes.contains(fileKey)) {
+            if (fileProgress) fileProgress(++processedFiles, totalFiles);
             continue;
+        }
         const QString* content = contentsByKey.value(fileKey, nullptr);
-        const QVector<RelationshipToAdd> computed =
-            relationshipBuilder.computeRelationships(
+        auto facts = compiled.relationships.take(fileKey);
+        const auto capture = captures.take(fileKey);
+        std::optional<SlangSignalBindings> bindings;
+        if (capture) bindings.emplace(*capture);
+        auto* binding = bindings ? &*bindings : nullptr;
+        const auto instances = instanceRows.constFind(fileKey);
+        auto relationships = semanticRelationships(relationshipBuilder.computeRelationships(
                 fileName,
                 content ? *content : QString(),
                 preliminary.getSymbolRecords(fileName),
                 &preliminary,
                 request.project.includeDirs,
                 request.project.defines,
-                infoByKey.value(fileKey, &emptyRelationshipInfo));
-        newRelationships.append(semanticRelationships(computed));
+                &facts, binding, instances == instanceRows.cend() ? nullptr : &instances.value()), binding);
+        facts = {};
+        result.relationshipBuildMs += stageTimer.restart();
+        if (cancelled()) return finishCancelled();
+        if (binding && binding->handles.size() == qsizetype(capture->declarations.size()))
+            indexed = indexed.withCapturedSignalRelationships(fileName, relationships, binding->insertAt,
+                                                             capture->rows, binding->handles);
+        else
+            indexed = indexed.withAdditionalRelationships(relationships);
+        result.relationshipStateBuildMs += stageTimer.restart();
+        if (fileProgress) fileProgress(++processedFiles, totalFiles);
     }
-    result.relationshipBuildMs = stageTimer.elapsed();
-    result.preparedSnapshot =
-        std::make_shared<const SemanticIndexSnapshot>(
-            preliminary.withRelationshipsReplacingFiles(
-                result.incrementalPlan.relationshipFiles,
-                newRelationships));
-    // Include buffers are now complete, including indirect and macro-generated
-    // includes. Extract dependency facts from exactly the bytes Slang saw.
-    QHash<QString, QString> semanticContents;
-    for (const QString& file : assemblyFiles) {
-        const QString key = normalizedWorkerPath(file);
-        semanticContents.insert(key, compilationContents.value(key));
-    }
-    QStringList changedSources = removedIncludes;
-    const auto knownFacts = nextGraph.fileFacts();
-    for (auto it = semanticContents.cbegin(); it != semanticContents.cend(); ++it)
-        if (!knownFacts.contains(it.key()))
-            changedSources.append(it.key());
-    for (auto it = knownFacts.cbegin(); it != knownFacts.cend(); ++it)
-        if (!semanticContents.contains(it.key()) && !changedSources.contains(it.key()))
-            changedSources.append(it.key());
-    result.dependencyGraph = nextGraph.withUpdatedFiles(request.project, semanticContents, changedSources)
-        .withObservedIncludes(compiled.includesByFile);
+    result.preparedSnapshot = std::make_shared<const SemanticIndexSnapshot>(std::move(indexed));
     result.totalSymbols = result.preparedSnapshot->symbolRecordCount();
     if (!input.stillMatchesDisk(cancelled)) {
         result.preparedSnapshot.reset();

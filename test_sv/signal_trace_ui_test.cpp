@@ -58,6 +58,22 @@ class SignalTraceUiTest final:public QObject {
         "  leaf left(.d(source), .q(a));\n  leaf right(.d(source), .q(b));\n  assign done = a | b;\n"
         "  always_ff @(posedge clk)\n    if (enable) registered <= done;\n  assign loop_a = ~loop_b;\n  assign loop_b = loop_a;\nendmodule\n";
 private slots:
+    void selectionBeforeWorkspaceWorkerStarts() {
+        const auto complete=build("module top(input wire a,output wire y);assign y=a;endmodule\n");
+        auto pending=complete;
+        pending.token={std::make_shared<SemanticIndexSnapshot>(SemanticIndexSnapshot::fromSymbolRecords({})),0};
+        SignalTracePanel panel;
+        panel.setContext(pending);
+        panel.showForSymbol("a",file,"top");
+        QVERIFY(!panel.currentObject().isValid());
+        panel.setContext(complete);
+        QCOMPARE(panel.currentObject().objectPath,QStringLiteral("top.a"));
+        panel.setContext(pending);
+        panel.showForSymbol("y",file,"top");
+        panel.cancel();
+        panel.setContext(complete);
+        QVERIFY(!panel.currentObject().isValid());
+    }
     void modeRoundTripOwnsEvidenceAndLateResults(){
         auto context=build(feedbackDesign);QList<SignalTraceEvidence> marked;
         SignalTracePanel panel;panel.resize(760,300);panel.setContext(context);panel.show();

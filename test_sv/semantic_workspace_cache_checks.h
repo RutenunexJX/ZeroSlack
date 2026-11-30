@@ -34,6 +34,87 @@ endmodule
     return project;
 }
 
+void designPublication(const QString& root)
+{
+    const auto project = persistentProject(root, true);
+    const auto file = project.systemVerilogFiles.first();
+    Harness harness;
+    harness.analyzer.clearSemanticIndex();
+    const auto base = SemanticIndex::getInstance()->snapshotToken();
+    SemanticSnapshotToken captured;
+    bool stayedPrivate = false;
+    bool rejectedOtherProject = false;
+    bool currentDuringHandoff = false;
+    auto other = project;
+    other.defines.insert("DIFFERENT_CONFIGURATION", "1");
+    auto observe = QObject::connect(&harness.analyzer, &SymbolAnalyzer::workspaceDesignChanged, [&] {
+        const auto token = harness.analyzer.workspaceDesignSnapshot(project);
+        if (!token.snapshot) return;
+        captured = token;
+        const auto visible = SemanticIndex::getInstance()->snapshotToken();
+        stayedPrivate = visible.snapshot == base.snapshot && visible.revision == base.revision;
+        rejectedOtherProject = !harness.analyzer.workspaceDesignSnapshot(other).snapshot;
+        harness.analyzer.invalidateDesignSource(root + "/view-state.json");
+        stayedPrivate &= harness.analyzer.workspaceDesignSnapshot(project).snapshot == captured.snapshot;
+    });
+    auto handoff = QObject::connect(&harness.analyzer, &SymbolAnalyzer::semanticAnalysisTelemetry, [&](const auto& telemetry) {
+        if (telemetry.stage != SemanticAnalysisStage::Worker || !captured.snapshot) return;
+        currentDuringHandoff = harness.analyzer.workspaceDesignSnapshot(project).snapshot == captured.snapshot;
+        harness.analyzer.invalidateDesignSource(root + "/second/width.svh");
+        currentDuringHandoff &= !harness.analyzer.workspaceDesignSnapshot(project).snapshot;
+    });
+    expect("cold workspace publishes its Design inputs ahead of the signal graph",
+           harness.run(project) && harness.slang && captured.snapshot && stayedPrivate && rejectedOtherProject);
+    QObject::disconnect(observe);
+    QObject::disconnect(handoff);
+    expect("Design remains current across worker handoff and a captured header edit withdraws it immediately",
+           currentDuringHandoff);
+    if (!captured.snapshot) return;
+    const auto full = SemanticIndex::getInstance()->snapshotToken();
+    const auto a = HierarchyService(captured).automaticDesignHierarchy();
+    const auto b = HierarchyService(full).automaticDesignHierarchy();
+    bool same = a.structureFingerprint == b.structureFingerprint && a.rootModules == b.rootModules
+        && a.nodes.size() == b.nodes.size() && a.nodes.size() >= 4;
+    for (int i = 0; same && i < a.nodes.size(); ++i) {
+        const auto& x = a.nodes.at(i);
+        const auto& y = b.nodes.at(i);
+        same = x.instancePath == y.instancePath && x.configurationId == y.configurationId
+            && x.definitionFile == y.definitionFile && x.definitionLine == y.definitionLine
+            && x.definitionColumn == y.definitionColumn && x.instanceFile == y.instanceFile
+            && x.instanceLine == y.instanceLine && x.instanceColumn == y.instanceColumn
+            && x.independentModuleRoot == y.independentModuleRoot && x.status == y.status;
+    }
+    expect("Design and final elaboration agree on generated instances, parameters, candidates and source anchors", same);
+    expect("full publication supersedes the Design view and includes signal edges",
+           !harness.analyzer.workspaceDesignSnapshot(project).snapshot &&
+           full.snapshot->relationshipCount() > captured.snapshot->relationshipCount());
+    const auto graph = full.snapshot->dependencyGraph();
+    expect("published dependency facts include the actual captured header",
+           graph && graph->isValidFor(project)
+           && graph->fileFacts().contains(SemanticInputCapture::pathKey(root + "/second/width.svh")));
+    SemanticFileSymbolUpdate edit;
+    edit.fileName = file;
+    edit.content = "module changed; endmodule";
+    const auto changed = full.snapshot->withReplacedFiles({edit}, {}, {});
+    edit.removed = true;
+    const auto removed = full.snapshot->withReplacedFiles({edit}, {}, {});
+    expect("source replacement and removal invalidate the old graph only in the derived snapshot",
+           !changed.dependencyGraph() && !removed.dependencyGraph() && full.snapshot->dependencyGraph() == graph);
+
+    const auto cancelProject = persistentProject(root + "/cancel", true);
+    bool sawPreview = false, invalidated = false;
+    auto cancel = QObject::connect(&harness.analyzer, &SymbolAnalyzer::workspaceDesignChanged, [&] {
+        if (sawPreview || !harness.analyzer.workspaceDesignSnapshot(cancelProject).snapshot) return;
+        sawPreview = true;
+        harness.analyzer.expireWorkspaceAnalysis();
+        invalidated = !harness.analyzer.workspaceDesignSnapshot(cancelProject).snapshot;
+    });
+    expect("cancelling a prepared Design leaves the prior complete publication installed",
+           !harness.run(cancelProject) && sawPreview && invalidated
+           && SemanticIndex::getInstance()->snapshotToken().snapshot == full.snapshot);
+    QObject::disconnect(cancel);
+}
+
 QByteArray queryDigest(const PublishedWorkspaceSemanticState& state)
 {
     // Query-visible values, independently of wire layout, local handles,
@@ -183,6 +264,17 @@ void persistentCache(const QString& root)
     SemanticAnalysisRequest request; request.project=project;request.generation=777;request.runtimePolicy.maxDiagnostics=2;
     request.documentRevisions={{file,400}};
     auto restored=SemanticWorkspaceCache::restore(request,{});
+    const auto key = SemanticInputCapture::pathKey(file);
+    QHash<QString, SemanticAnalysisBandMetadata> focused{{key, {"current", "Current file", true, 1}}};
+    const auto reprioritized = SemanticWorkspaceCache::restore(request, focused);
+    expect("a different active editor restores complete semantics with its current scheduling bands",
+           reprioritized && reprioritized->persistentCacheHit && !reprioritized->slangInvoked
+           && reprioritized->fileAnalysisBands.value(key).label == "current"
+           && reprioritized->preparedSnapshot->relationshipCount() == state->snapshot->relationshipCount());
+    auto differentPolicy = request;
+    ++differentPolicy.runtimePolicy.maxDiagnostics;
+    expect("scheduling band reuse still validates the semantic runtime policy",
+           !SemanticWorkspaceCache::restore(differentPolicy, focused));
     expect("restore reserves fresh computation and current document revisions",restored&&restored->analysisRevision!=state->analysisRevision
         && restored->input->generation==request.generation && restored->documentRevisionsByFile.value(SemanticInputCapture::pathKey(file))==400);
     if (restored) {
@@ -244,7 +336,22 @@ void persistentCache(const QString& root)
         {"unknown protocol is a miss",editedCache(original,[](auto& header,auto&){header["protocol"]=999;})},
         {"foreign generator is a miss",editedCache(original,[](auto& header,auto&){header["generator"]="foreign";})},
         {"incomplete cache is a miss",editedCache(original,[](auto& header,auto&){header["complete"]=false;})},
-        {"bounded decoder rejects oversized string before allocation",editedCache(original,[](auto&,auto& bytes){qToLittleEndian<quint32>(0x7ffffffe,bytes.data());})},
+        {"bounded decoder rejects oversized block before allocation",editedCache(original,[](auto&,auto& bytes){qToLittleEndian<quint32>(0x7ffffffe,bytes.data());})},
+        {"inflated block above the read limit is rejected",editedCache(original,[](auto&,auto& bytes){qToBigEndian<quint32>(0x7ffffffe,bytes.data()+4);})},
+        {"inflated block must match its declared length",editedCache(original,[](auto&,auto& bytes){qToBigEndian<quint32>(1,bytes.data()+4);})},
+        {"occurrence with an invalid template index is rejected",editedCache(original,[](auto&,auto& bytes){
+            qsizetype start=0,next=0;
+            while(next<bytes.size()) {
+                start=next;
+                next+=4+qFromLittleEndian<quint32>(bytes.constData()+start);
+            }
+            auto occurrences=qUncompress(bytes.mid(start+4));
+            occurrences[0]=1; // Signed packed -1 cannot refer to a template.
+            const auto changed=qCompress(occurrences,1);
+            bytes.resize(start+4);
+            qToLittleEndian<quint32>(quint32(changed.size()),bytes.data()+start);
+            bytes.append(changed);
+        })},
         {"trailing payload is rejected",editedCache(original,[](auto&,auto& bytes){bytes.append('x');})}
     };
     for (const auto& [name,bytes] : corruptions) expect(name,writeCacheBytes(path,bytes)&&!SemanticWorkspaceCache::restore(request,{}));
@@ -255,6 +362,10 @@ void persistentCache(const QString& root)
     expect("concurrent writer skips without replacing a complete cache",lock.tryLock(0)
         && !SemanticWorkspaceCache::store(*state,{}, {},&reason)&&cacheBytes(path)==original);
     lock.unlock();
+    auto largeEstimate=*state;
+    largeEstimate.logicalBytes=1024LL*1024*1024;
+    expect("retention estimate does not disqualify a bounded semantic cache",
+        SemanticWorkspaceCache::store(largeEstimate,{}, {},&reason) && SemanticWorkspaceCache::restore(request,{}).has_value());
     expect("cancelled IO leaves the previous atomic cache unchanged",!SemanticWorkspaceCache::store(*state,{},[]{return true;},&reason)&&cacheBytes(path)==original);
     expect("read cancellation is a miss",!SemanticWorkspaceCache::restore(request,{},[]{return true;}));
     expect("dirty published overlays cannot overwrite a disk cache",cold.run(project,{{file,pristine+"module unsaved_cache_member; endmodule\n"}})

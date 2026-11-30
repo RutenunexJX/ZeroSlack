@@ -1,6 +1,7 @@
 #include "slangsignaldependencies.h"
+#include "slangsignalcapture.h"
+#include "semanticanalysisinput.h"
 #include "slangrelationshiphelpers.h"
-#include "slangsymbolcollectorhelpers.h"
 
 #include <slang/ast/ASTVisitor.h>
 #include <slang/ast/Compilation.h>
@@ -19,10 +20,11 @@
 #include <slang/ast/symbols/PortSymbols.h>
 #include <slang/ast/symbols/VariableSymbols.h>
 #include <slang/ast/types/AllTypes.h>
-#include <QCryptographicHash>
 #include <QMap>
 #include <QSet>
+#include <QScopeGuard>
 #include <algorithm>
+#include <unordered_map>
 
 using namespace slang::ast;
 using namespace slang_relationship::detail;
@@ -43,6 +45,10 @@ struct Access {
     SignalBitRange bits;
     bool dynamic = false;
     QString key() const { return object + QLatin1Char('|') + bits.key(); }
+    bool sameTarget(const Access& other) const {
+        return object == other.object && bits.known == other.bits.known
+            && (!bits.known || (bits.low == other.bits.low && bits.high == other.bits.high));
+    }
 };
 struct Origin {
     Access access;
@@ -63,27 +69,34 @@ using Flow = QMap<QString, WrittenValue>;
 class Collector {
 public:
     const slang::SourceManager* sm;
+    CompilationValueBindings& bindings;
     std::function<bool()> cancelled;
     QVector<SignalDependencyInfo> facts;
     int steps = 0;
     QStringList processIssues;
+    mutable QHash<const ValueSymbol*, Access> valueBindings;
+    mutable bool usedHierarchicalName = false;
+    std::unordered_map<slang::SourceRange,SemanticSourceRange> sourceRanges;
+
+    SemanticSourceRange evidence(slang::SourceRange range) {
+        auto [it,inserted] = sourceRanges.try_emplace(range);
+        if (inserted) it->second = relationshipEvidenceRange(sm,range);
+        return it->second;
+    }
 
     Access access(const ValueSymbol& symbol) const {
+        const auto known = valueBindings.constFind(&symbol);
+        if (known != valueBindings.cend()) return *known;
         Access result;
         result.symbol = &symbol;
-        result.binding.name = text(symbol.name);
+        result.binding = bindings.declaration(symbol);
         result.binding.accessPath = result.binding.name;
-        result.binding.bindingCaptured = true;
-        SemanticSymbolRecord record;
-        if (slang_symbols::detail::fillSymbolRecord(sm, symbol, record, nullptr)) {
-            result.binding.location = record.location;
-            result.binding.declaringScope = record.owner.stableKey;
-        }
         result.object = QString::fromStdString(symbol.getHierarchicalPath());
         result.instance = instanceOf(symbol);
         const auto& type = symbol.getType();
         if (type.isIntegral() && type.getBitWidth() > 0)
             result.bits = {true, 0, qint64(type.getBitWidth()) - 1};
+        valueBindings.insert(&symbol, result);
         return result;
     }
     std::optional<qint64> integer(const Expression& expr, const ValueSymbol* root) const {
@@ -93,6 +106,7 @@ public:
         return value.isInteger() ? value.integer().as<qint64>() : std::nullopt;
     }
     Access access(const Expression& expr) const {
+        if (expr.kind == ExpressionKind::HierarchicalValue) usedHierarchicalName = true;
         if (const auto* conversion = expr.as_if<ConversionExpression>()) return access(conversion->operand());
         if (const auto* value = expr.as_if<ValueExpressionBase>()) return access(value->symbol);
         if (const auto* member = expr.as_if<MemberAccessExpression>()) {
@@ -146,7 +160,7 @@ public:
     void append(QList<Origin>& list, Origin origin) const {
         if (!origin.access.symbol || !origin.access.binding.isValid()) return;
         const auto found = std::find_if(list.cbegin(), list.cend(), [&](const Origin& other) {
-            return other.kind == origin.kind && other.access.key() == origin.access.key();
+            return other.kind == origin.kind && other.access.sameTarget(origin.access);
         });
         if (found == list.cend()) list.append(std::move(origin));
         else {
@@ -157,7 +171,7 @@ public:
     QList<Origin> read(const Access& value, const Flow& flow, SignalDependencyKind kind) {
         QList<Origin> result;
         if (!value.symbol) return result;
-        const auto found = flow.constFind(value.key());
+        const auto found = flow.isEmpty() ? flow.cend() : flow.constFind(value.key());
         if (found != flow.cend()) {
             if (found->limitations.contains(QStringLiteral("Nonblocking assignment."))) {
                 append(result,{value,kind});
@@ -233,7 +247,7 @@ public:
             const auto value=access(expression);
             if (!value.symbol) { v.visitDefault(expression); return; }
             if (value.symbol->kind==SymbolKind::Parameter || value.symbol->kind==SymbolKind::EnumValue) return;
-            const auto range=relationshipEvidenceRange(sm,expression.sourceRange);
+            const auto range=evidence(expression.sourceRange);
             WrittenValue target{value,{},range,true,{}};
             const auto before=facts.size();
             emitFact(value,target,SignalDependencyKind::Reference,SignalStorageBoundary::Unknown,
@@ -297,17 +311,19 @@ public:
         if (expr.timingControl) limitations << QStringLiteral("Intra-assignment timing control.");
         // Deferred assignments read the pre-update value. A later read must not use this substitution.
         if (expr.isNonBlocking()) limitations << QStringLiteral("Nonblocking assignment.");
-        const auto previous=flow.constFind(target.key());
+        const auto targetKey=target.key();
+        const auto previous=flow.constFind(targetKey);
         if (previous!=flow.cend() && previous->limitations.contains(QStringLiteral("Nonblocking assignment.")) != expr.isNonBlocking())
             processIssues << QStringLiteral("Mixed blocking and nonblocking updates to one object.");
         // A later slice write replaces precisely that part of an earlier write.
         QList<WrittenValue> remaining;
         for(auto it=flow.begin();it!=flow.end();){
-            const auto prior=it.value();
-            if(prior.target.object!=target.object || !prior.target.bits.overlaps(target.bits) || it.key()==target.key()){++it;continue;}
-            if(!target.bits.known || !prior.target.bits.known){
+            const auto& priorTarget=it->target;
+            if(priorTarget.object!=target.object || !priorTarget.bits.overlaps(target.bits) || it.key()==targetKey){++it;continue;}
+            if(!target.bits.known || !priorTarget.bits.known){
                 processIssues<<QStringLiteral("Overlapping procedural updates have unresolved bounds.");++it;continue;
             }
+            const auto prior=it.value();
             it=flow.erase(it);
             for(const auto range:{SignalBitRange{true,prior.target.bits.low,qMin(prior.target.bits.high,target.bits.low-1)},
                                   SignalBitRange{true,qMax(prior.target.bits.low,target.bits.high+1),prior.target.bits.high}}){
@@ -329,7 +345,7 @@ public:
         }
         for(const auto& part:remaining)flow.insert(part.target.key(),part);
         const bool aligned=std::all_of(origins.cbegin(),origins.cend(),[](const Origin& origin){return origin.kind!=SignalDependencyKind::Data || origin.aligned;});
-        flow.insert(target.key(), {target,origins,relationshipEvidenceRange(sm,expr.sourceRange),true,limitations,
+        flow.insert(targetKey, {target,origins,evidence(expr.sourceRange),true,limitations,
             bitwiseExpression(expr.right()) && aligned && !expr.isCompound()});
     }
     void statement(const Statement& stmt, Flow& flow, const QList<Origin>& controls = {}) {
@@ -428,32 +444,273 @@ public:
         }
     }
 };
-}
 
-QVector<SignalDependencyInfo> collectSlangSignalDependencies(
-    Compilation& compilation,const std::function<bool()>& cancelled) {
-    Collector c{compilation.getSourceManager(),cancelled};
+struct MemberRows {
+    const slang::syntax::SyntaxNode* syntax = nullptr;
+    SymbolKind kind{};
+    slang::SourceLocation location;
+    QString localPath;
+    QVector<SignalDependencyBatch> batches;
+};
+
+struct CaptureDeclaration {
+    const SemanticValueReference* value;
+    auto fields() const {
+        const auto& loc = value->location;
+        const auto& owner = value->declaringScope;
+        return std::tie(value->name, loc.fileName, loc.startLine, loc.startColumn,
+            loc.endLine, loc.endColumn, loc.position, loc.length, owner.fileName,
+            owner.symbolName, owner.declarationKind, owner.ownerScope, owner.sourcePosition,
+            owner.sourceLength, value->bindingCaptured);
+    }
+    bool operator==(const CaptureDeclaration& other) const { return fields() == other.fields(); }
+    friend size_t qHash(CaptureDeclaration key, size_t seed = 0) noexcept {
+        // This table is per source shard. Byte/line coordinates discriminate
+        // declarations cheaply; equality still checks the full bound identity.
+        const auto& location = key.value->location;
+        return qHashMulti(seed, location.position, location.startLine, location.startColumn, location.length);
+    }
+};
+
+class FileSignalCapture {
+public:
+    std::shared_ptr<SlangSignalCapture> capture = std::make_shared<SlangSignalCapture>();
+    void append(const SignalDependencyBatch& batch) {
+        for (const auto& row : batch.rows) {
+            SemanticRelationship edge;
+            edge.fromId = declarationId(row.from);
+            edge.toId = declarationId(row.to);
+            edge.type = SymbolRelationshipEngine::SIGNAL_DEPENDENCY;
+            edge.provenance = RelationshipProvenance::SlangExtracted;
+            edge.confidence = 100;
+            edge.evidenceText = row.dependency.processKind;
+            edge.evidenceRange = row.evidence;
+            edge.fromAccessPath = row.from.accessPath;
+            edge.toAccessPath = row.to.accessPath;
+            edge.exactValueForward = row.dependency.bitwiseForward;
+            if (batch.sourceInstance == batch.instance) builder.appendSignal(edge, row.dependency);
+            else builder.appendSignal(edge, batch.concrete(row.dependency));
+        }
+    }
+private:
+    SemanticRelationshipRowsBuilder builder{capture->rows};
+    QHash<CaptureDeclaration,int> declarations;
+    int declarationId(const SemanticValueReference& ref) {
+        const auto known = declarations.constFind({&ref});
+        if (known != declarations.cend()) return *known;
+        const int id = int(capture->declarations.size());
+        auto& stored = capture->declarations.emplace_back(ref);
+        // Selectors belong to the occurrence. Resolution uses the declaration itself.
+        stored.accessPath = ref.name;
+        declarations.insert({&stored}, id);
+        return id;
+    }
+};
+
+class BodyCapture {
+public:
+    BodyCapture(Collector& collector, SlangSignalCaptures* compact) : collector(collector), compact(compact) {}
+    QSet<const InstanceBodySymbol*> repeated;
+    QHash<QString, QVector<SignalDependencyBatch>> files;
+    struct Scope {
+        const InstanceBodySymbol* body = nullptr;
+        QString path;
+        int member = 0;
+    } scope;
+
+    Scope enter(const InstanceSymbol& instance) {
+        auto previous = std::move(scope);
+        const auto* key = instance.getCanonicalBody();
+        if (!key) key = &instance.body;
+        scope = {};
+        if (repeated.contains(key)) scope = {key, QString::fromStdString(instance.getHierarchicalPath()), 0};
+        return previous;
+    }
+
+    void flush() {
+        for (auto& batch : partition({})) append(std::move(batch));
+    }
+    void finish() {
+        flush();
+        if (compact) {
+            for (auto it = writers.cbegin(); it != writers.cend(); ++it)
+                compact->insert(it.key(), it.value()->capture);
+        }
+    }
+
+    template<class T, class Extract>
+    auto visitor(Extract extract) {
+        return [this,extract](auto&, const T& symbol) {
+            if (!collector.bindings.includesOutput(symbol.location)) return;
+            member(symbol,[&]{ extract(symbol); });
+        };
+    }
+
+private:
+    template<class Extract>
+    void member(const Symbol& symbol, Extract extract) {
+        if (!scope.body || !symbol.getSyntax()) {
+            if (collector.facts.size() >= 512) flush();
+            extract();
+            return;
+        }
+        const int ordinal = scope.member++;
+        auto& members = recipes[scope.body];
+        const auto path = QString::fromStdString(symbol.getHierarchicalPath());
+        if (!path.startsWith(scope.path + '.') && path != scope.path) {
+            extract();
+            return;
+        }
+        const auto suffix = path.mid(scope.path.size());
+        if (ordinal < members.size()) {
+            const auto& saved = members.at(ordinal);
+            if (saved.syntax == symbol.getSyntax() && saved.kind == symbol.kind
+                && saved.location == symbol.location && saved.localPath == suffix) {
+                flush();
+                for (auto batch : saved.batches) {
+                    batch.instance = scope.path;
+                    append(std::move(batch));
+                }
+                return;
+            }
+            extract();
+            return;
+        }
+        flush();
+        collector.usedHierarchicalName = false;
+        extract();
+        // A declaration bound outside this body, even through an interface or
+        // absolute name that happened to resolve locally, depends on context.
+        const auto prefix = scope.path + '.';
+        bool local = !collector.usedHierarchicalName;
+        for (const auto& row : std::as_const(collector.facts)) {
+            const auto& d = row.dependency;
+            if (d.fromInstance != scope.path || d.toInstance != scope.path
+                || !d.fromObject.startsWith(prefix) || !d.toObject.startsWith(prefix)
+                || (!d.processId.isEmpty() && !d.processId.startsWith(scope.path + '|'))) {
+                local = false;
+                break;
+            }
+        }
+        if (members.size() <= ordinal) members.resize(ordinal + 1);
+        auto rows = partition(local ? scope.path : QString());
+        if (local) members[ordinal] = {symbol.getSyntax(),symbol.kind,symbol.location,suffix,rows};
+        for (auto& batch : rows) append(std::move(batch));
+    }
+    Collector& collector;
+    SlangSignalCaptures* compact;
+    QHash<QString,QString> ownerPaths;
+    QHash<QString,std::shared_ptr<FileSignalCapture>> writers;
+    QHash<const InstanceBodySymbol*, QVector<MemberRows>> recipes;
+    QVector<SignalDependencyBatch> partition(const QString& instance) {
+        QVector<SignalDependencyBatch> batches;
+        auto source = std::move(collector.facts);
+        for (qsizetype first = 0; first < source.size();) {
+            qsizetype end = first + 1;
+            while (end < source.size() && source.at(end).evidence.fileName == source.at(first).evidence.fileName) ++end;
+            if (first == 0 && end == source.size()) {
+                batches.append({std::move(source), instance, instance});
+                break;
+            }
+            auto& batch = batches.emplaceBack();
+            batch.sourceInstance = batch.instance = instance;
+            batch.rows.reserve(end - first);
+            for (; first < end; ++first) batch.rows.append(std::move(source[first]));
+        }
+        return batches;
+    }
+    void append(SignalDependencyBatch batch) {
+        const auto file = batch.rows.constFirst().evidence.fileName;
+        if (!compact) {
+            files[file].append(std::move(batch));
+            return;
+        }
+        auto owner = ownerPaths.constFind(file);
+        if (owner == ownerPaths.cend()) owner = ownerPaths.insert(file, SemanticInputCapture::pathKey(file));
+        if (owner->isEmpty()) return;
+        auto& writer = writers[*owner];
+        if (!writer) writer = std::make_shared<FileSignalCapture>();
+        writer->append(batch);
+    }
+};
+// A fact can mention a value through a bound expression, its declaration or a
+// formal port. Scan those same inputs over the whole elaboration, including
+// hierarchical names in other instances. Evaluate a matching process in full
+// so its control flow, slice updates and evidence have normal trace semantics.
+class SelectedSignal {
+public:
+    SelectedSignal(const SignalTraceSelection& selection, CompilationValueBindings& bindings)
+        : name(selection.name.toUtf8().toStdString()), file(selection.fileName), bindings(bindings) {}
+
+    bool includes(const ValueSymbol& symbol) {
+        if (symbol.name != name) return false;
+        auto it = values.constFind(&symbol);
+        if (it == values.cend())
+            it = values.insert(&symbol, SemanticInputCapture::pathKey(bindings.declaration(symbol).location.fileName) == file);
+        return *it;
+    }
+    template<class Node>
+    bool referencedIn(const Node& node) {
+        bool found = false;
+        auto visitor = makeVisitor([&](auto&, const ValueExpressionBase& expression) {
+            if (!found) found = includes(expression.symbol);
+        });
+        node.visit(visitor);
+        return found;
+    }
+private:
+    std::string name;
+    QString file;
+    CompilationValueBindings& bindings;
+    QHash<const ValueSymbol*,bool> values;
+};
+
+QHash<QString, QVector<SignalDependencyBatch>> collectSignalRows(
+    Compilation& compilation, CompilationValueBindings& bindings,
+    const std::function<bool()>& cancelled, SlangSignalCaptures* captures,
+    SelectedSignal* selection, const std::function<void()>& serviceRequest) {
+    Collector c{compilation.getSourceManager(),bindings,cancelled};
+    BodyCapture capture(c, captures);
+    auto instances = makeVisitor(
+        [&](auto& v,const GenerateBlockSymbol& block) { if (!block.isUninstantiated) v.visitDefault(block); },
+        [&](auto& v,const InstanceSymbol& instance) {
+            if (cancelled && cancelled()) return;
+            if (const auto* canonical = instance.getCanonicalBody()) capture.repeated.insert(canonical);
+            v.visitDefault(instance);
+        });
+    if (!selection) compilation.getRoot().visit(instances);
+    QHash<const Symbol*,QString> processIds;
     auto processKey=[&](const Symbol& symbol) {
-        const auto range=relationshipEvidenceRange(c.sm,{symbol.location,symbol.location});
+        auto found = processIds.constFind(&symbol);
+        if (found != processIds.cend()) return *found;
+        const auto range=c.evidence({symbol.location,symbol.location});
         const auto scope=symbol.kind==SymbolKind::Instance
             ? QString::fromStdString(symbol.getHierarchicalPath()) : instanceOf(symbol);
-        return scope+QStringLiteral("|%1:%2:%3").arg(range.fileName).arg(range.line).arg(range.column);
+        return *processIds.insert(&symbol,scope+QStringLiteral("|%1:%2:%3").arg(range.fileName).arg(range.line).arg(range.column));
+    };
+    unsigned membersVisited = 0;
+    const auto pollSelection = [&] {
+        if (serviceRequest && (++membersVisited % 256 == 0)) serviceRequest();
     };
     auto visitor=makeVisitor(
         [&](auto& v,const GenerateBlockSymbol& block) { if (!block.isUninstantiated && !(cancelled && cancelled())) v.visitDefault(block); },
-        [&](auto&,const ValueSymbol& symbol) {
+        capture.visitor<ValueSymbol>([&](const ValueSymbol& symbol) {
+            pollSelection();
             if (symbol.kind==SymbolKind::Parameter || symbol.kind==SymbolKind::EnumValue) return;
+            if (selection && !selection->includes(symbol)) return;
             const auto value=c.access(symbol);
-            const auto range=relationshipEvidenceRange(c.sm,{symbol.location,symbol.location});
+            const auto range=c.evidence({symbol.location,symbol.location});
             c.emitFact(value,{value,{},range,true,{}},SignalDependencyKind::Identity,
                 SignalStorageBoundary::Unknown,{},QStringLiteral("Declaration"),{},{});
-        },
+        }),
         [&](auto&,const UninstantiatedDefSymbol& instance) {
             auto unknown=makeVisitor([&](auto&,const Expression& expr) {
+                if (!bindings.includesOutput(expr.sourceRange.start())) return;
+                if (selection && !selection->referencedIn(expr)) return;
                 c.recordReferences(expr,SignalTraceRole::Unknown);
                 c.processIssues.clear();
                 for (const auto& origin:c.reads(expr,{})) {
-                    const auto range=relationshipEvidenceRange(c.sm,expr.sourceRange);
+                    const auto range=c.evidence(expr.sourceRange);
                     c.emitFact(origin.access,{origin.access,{},range,true,{}},SignalDependencyKind::Coverage,
                         SignalStorageBoundary::Unknown,processKey(instance),QStringLiteral("Unresolved instance"),range,
                         {QStringLiteral("Unresolved instance or black box; port direction is unknown.")});
@@ -463,9 +720,11 @@ QVector<SignalDependencyInfo> collectSlangSignalDependencies(
         },
         [&](auto&,const NetAliasSymbol& alias) {
             for(const auto* expr:alias.getNetReferences()){
+                if (!bindings.includesOutput(expr->sourceRange.start())) continue;
+                if (selection && !selection->referencedIn(*expr)) continue;
                 c.recordReferences(*expr,SignalTraceRole::Unknown);c.processIssues.clear();
                 for(const auto& origin:c.reads(*expr,{})){
-                    const auto range=relationshipEvidenceRange(c.sm,expr->sourceRange);
+                    const auto range=c.evidence(expr->sourceRange);
                     c.emitFact(origin.access,{origin.access,{},range,true,{}},SignalDependencyKind::Coverage,
                         SignalStorageBoundary::Unknown,processKey(alias),QStringLiteral("Net alias"),range,
                         {QStringLiteral("Net alias equivalence is not canonicalized; no directional edge is inferred.")});
@@ -474,15 +733,21 @@ QVector<SignalDependencyInfo> collectSlangSignalDependencies(
         },
         [&](auto& v,const InstanceSymbol& instance) {
             if (cancelled && cancelled()) return;
+            if (serviceRequest) serviceRequest();
             if (instance.instanceDepth>0) for (const auto* symbol : instance.body.getPortList()) {
                 const auto* port=symbol->as_if<PortSymbol>();
                 if (!port || !port->internalSymbol || !ValueSymbol::isKind(port->internalSymbol->kind)) continue;
                 const auto* connection=instance.getPortConnection(*port);
                 const auto* expression=connection ? connection->getExpression() : nullptr;
                 if (!expression) continue;
+                if (!bindings.includesOutput(expression->sourceRange.start())
+                    && !bindings.includesOutput(instance.getDefinition().location)
+                    && !bindings.includesOutput(instance.location)) continue;
+                if (selection && !selection->includes(port->internalSymbol->as<ValueSymbol>())
+                    && !selection->referencedIn(*expression)) continue;
                 const auto internal=c.access(port->internalSymbol->as<ValueSymbol>());
                 c.processIssues.clear();
-                const auto evidence=relationshipEvidenceRange(c.sm,expression->sourceRange);
+                const auto evidence=c.evidence(expression->sourceRange);
                 c.recordReferences(*expression,SignalTraceRole::Port);
                 if (port->direction==ArgumentDirection::In) {
                     auto origins=c.reads(*expression,{});
@@ -504,21 +769,27 @@ QVector<SignalDependencyInfo> collectSlangSignalDependencies(
                         {QStringLiteral("Bidirectional/ref port connectivity is unresolved; no directional edge is inferred.")});
                 }
             }
+            auto previous = capture.enter(instance);
+            const auto restore = qScopeGuard([&] { capture.scope = std::move(previous); });
             v.visitDefault(instance);
         },
-        [&](auto&,const ContinuousAssignSymbol& symbol) {
+        capture.visitor<ContinuousAssignSymbol>([&](const ContinuousAssignSymbol& symbol) {
+            pollSelection();
             if (cancelled && cancelled()) return;
+            if (selection && !selection->referencedIn(symbol.getAssignment())) return;
             c.processIssues.clear(); c.steps=0;
             Flow flow;
             c.recordReferences(symbol.getAssignment(),SignalTraceRole::Read);
             if (const auto* assignment=symbol.getAssignment().as_if<AssignmentExpression>()) c.assignment(*assignment,flow,{});
             c.publish(flow,SignalStorageBoundary::Combinational,processKey(symbol),QStringLiteral("Continuous assignment"),
-                relationshipEvidenceRange(c.sm,symbol.getAssignment().sourceRange));
-        },
-        [&](auto&,const ProceduralBlockSymbol& symbol) {
+                c.evidence(symbol.getAssignment().sourceRange));
+        }),
+        capture.visitor<ProceduralBlockSymbol>([&](const ProceduralBlockSymbol& symbol) {
+            pollSelection();
             if (cancelled && cancelled()) return;
             c.processIssues.clear(); c.steps=0;
             const Statement* body=&symbol.getBody();
+            if (selection && !selection->referencedIn(*body)) return;
             c.recordReferences(*body);
             auto boundary=SignalStorageBoundary::Unknown;
             if (symbol.procedureKind==ProceduralBlockKind::AlwaysComb) boundary=SignalStorageBoundary::Combinational;
@@ -536,17 +807,45 @@ QVector<SignalDependencyInfo> collectSlangSignalDependencies(
             }
             Flow flow; c.statement(*body,flow);
             c.publish(flow,boundary,processKey(symbol),text(toString(symbol.procedureKind)),
-                relationshipEvidenceRange(c.sm,symbol.getBody().sourceRange));
+                c.evidence(symbol.getBody().sourceRange));
             if (const auto* timed=symbol.getBody().as_if<TimedStatement>()) {
                 auto events=makeVisitor([&](auto&,const SignalEventControl& event) {
                     for (const auto& origin:c.reads(event.expr,{})) for (const auto& target:flow)
                         c.emitFact(origin.access,target,SignalDependencyKind::Clock,boundary,processKey(symbol),
-                            QStringLiteral("Event control"),relationshipEvidenceRange(c.sm,event.expr.sourceRange),{});
+                            QStringLiteral("Event control"),c.evidence(event.expr.sourceRange),{});
                 });
                 timed->timing.visit(events);
             }
-        });
+        }));
     compilation.getRoot().visit(visitor);
     if (cancelled && cancelled()) return {};
-    return c.facts;
+    capture.finish();
+    return std::move(capture.files);
+}
+}
+
+bool collectRequestedSlangSignal(Compilation& compilation, CompilationValueBindings& bindings,
+    const std::function<bool()>& cancelled, const SlangTracePriority* priority) {
+    if (!priority || !priority->takeRequested || !priority->ready || (cancelled && cancelled())) return false;
+    const auto requested = priority->takeRequested();
+    if (!requested.isValid()) return false;
+    SelectedSignal selection(requested,bindings);
+    SlangSignalCaptures captured;
+    collectSignalRows(compilation,bindings,cancelled,&captured,&selection,{});
+    if (!cancelled || !cancelled()) priority->ready(requested,captured);
+    return true;
+}
+
+QHash<QString, QVector<SignalDependencyBatch>> collectSlangSignalDependencies(
+    Compilation& compilation, CompilationValueBindings& bindings,
+    const std::function<bool()>& cancelled, SlangSignalCaptures* captures, const SlangTracePriority* priority) {
+    std::function<void()> serviceRequest;
+    bool served = false;
+    if (priority && priority->takeRequested && priority->ready) {
+        serviceRequest = [&] {
+            if (!served) served = collectRequestedSlangSignal(compilation,bindings,cancelled,priority);
+        };
+        serviceRequest();
+    }
+    return collectSignalRows(compilation,bindings,cancelled,captures,nullptr,serviceRequest);
 }

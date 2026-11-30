@@ -29,6 +29,10 @@ QString SignalFeedbackService::kindName(SignalFeedbackKind kind) {
 SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
     const std::function<bool()>& cancelled) const {
     SignalFeedbackReport report; report.context=m_context; report.context.instancePath=instancePath;
+    if (m_context.preview) {
+        report.limitations << QStringLiteral("Feedback will be available when workspace analysis finishes.");
+        return report;
+    }
     if (!m_context.token.snapshot || instancePath.isEmpty()) {
         report.limitations<<QStringLiteral("Choose an actual elaborated instance before analyzing feedback."); return report;
     }
@@ -43,12 +47,10 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
     auto partial=[&](const QString& message) { report.status=SignalTraceStatus::Partial; report.limitations<<message; };
     report.status=SignalTraceStatus::Ready;
     // Adjacency indexes own the facts. Visit each declaration once, retaining evidence identities.
-    for (const auto& symbol:snapshot.getSymbolRecords()) {
+    for (const auto& symbol:snapshot.symbolRecordsView()) {
         if (stop()) { report.status=SignalTraceStatus::Cancelled; return report; }
-        for (const auto& edge:snapshot.relationshipsForStableKey(symbol.stableKey,true)) {
-            if (!edge.signalDependency) continue;
+        for (const auto& edge:snapshot.relationshipsForStableKey(symbol.stableKey,true,{instancePath,{},true})) {
             const auto& fact=*edge.signalDependency;
-            if (!within(fact.toInstance,instancePath)) continue;
             foundInstance=true;
             if(!trace.isSourceCurrent(edge.evidenceRange.fileName)){
                 report.status=SignalTraceStatus::Stale;

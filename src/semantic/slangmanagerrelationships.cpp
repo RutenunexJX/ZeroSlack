@@ -24,9 +24,11 @@
 #include <QSet>
 
 #include <functional>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -36,13 +38,14 @@ using namespace slang_relationship::detail;
 namespace {
 
 AssignmentInfo assignmentInfoFromExpression(const AssignmentExpression& assignment,
-                                            const slang::SourceManager* sm)
+                                            CompilationValueBindings& bindings)
 {
+    const auto* sm = bindings.source;
     AssignmentInfo info;
-    info.leftReference = valueReference(assignment.left(), sm);
+    info.leftReference = valueReference(assignment.left(), bindings);
     info.leftName = info.leftReference.name;
     info.leftAccessPath = info.leftReference.accessPath;
-    info.rightReferences = collectValueReferences(assignment.right(), sm);
+    info.rightReferences = collectValueReferences(assignment.right(), bindings);
     projectValueReferences(info.rightReferences, info.rightNames, info.rightAccessPaths);
     info.exactValueForward =
         isDirectValueForwardExpression(assignment.right())
@@ -55,9 +58,9 @@ AssignmentInfo assignmentInfoFromExpression(const AssignmentExpression& assignme
 }
 bool appendAssignmentInfo(QVector<AssignmentInfo>& result,
                           const AssignmentExpression& assignment,
-                          const slang::SourceManager* sm)
+                          CompilationValueBindings& bindings)
 {
-    AssignmentInfo info = assignmentInfoFromExpression(assignment, sm);
+    AssignmentInfo info = assignmentInfoFromExpression(assignment, bindings);
     if (info.leftName.isEmpty() || info.rightNames.isEmpty())
         return false;
 
@@ -67,12 +70,12 @@ bool appendAssignmentInfo(QVector<AssignmentInfo>& result,
 
 bool appendContinuousAssignmentInfo(QVector<AssignmentInfo>& result,
                                     const ContinuousAssignSymbol& continuousAssign,
-                                    const slang::SourceManager* sm)
+                                    CompilationValueBindings& bindings)
 {
     const int before = result.size();
     const Expression& expression = continuousAssign.getAssignment();
     if (const auto* assignment = expression.as_if<AssignmentExpression>())
-        appendAssignmentInfo(result, *assignment, sm);
+        appendAssignmentInfo(result, *assignment, bindings);
     return result.size() > before;
 }
 
@@ -83,38 +86,44 @@ QString normalizedSourceFileName(const QString& path)
     return QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(path).absoluteFilePath()));
 }
 
-void mergeRelationshipInfo(RelationshipExtractionInfo& target,
-                           const RelationshipExtractionInfo& source)
+bool sameReference(const SemanticValueReference& a, const SemanticValueReference& b)
 {
-    target.moduleInstantiations += source.moduleInstantiations;
-    target.subroutineCalls += source.subroutineCalls;
-    target.assignments += source.assignments;
-    target.conditionReferences += source.conditionReferences;
-    target.timingSignals += source.timingSignals;
-    target.signalDependencies += source.signalDependencies;
+    const auto fields = [](const SemanticValueReference& ref) {
+        const auto& l = ref.location;
+        const auto& owner = ref.declaringScope;
+        return std::tie(ref.name, ref.accessPath, ref.bindingCaptured, l.fileName, l.position, l.length,
+                        l.startLine, l.startColumn, l.endLine, l.endColumn, owner.fileName, owner.symbolName,
+                        owner.declarationKind, owner.ownerScope, owner.sourcePosition, owner.sourceLength);
+    };
+    return fields(a) == fields(b);
 }
 
-void appendRelationshipInfoForFile(
-    QHash<QString, RelationshipExtractionInfo>& grouped,
-    const QString& fileName,
-    const RelationshipExtractionInfo& source)
+bool sameReferences(const QList<SemanticValueReference>& a, const QList<SemanticValueReference>& b)
 {
-    const QString key = normalizedSourceFileName(fileName);
-    if (key.isEmpty())
-        return;
-    mergeRelationshipInfo(grouped[key], source);
+    return std::equal(a.cbegin(), a.cend(), b.cbegin(), b.cend(), sameReference);
 }
 
-void clearRelationshipInfo(RelationshipExtractionInfo* info)
+bool sameSourceFact(const ModuleInstantiationInfo& a, const ModuleInstantiationInfo& b)
 {
-    if (!info)
-        return;
-    info->moduleInstantiations.clear();
-    info->subroutineCalls.clear();
-    info->assignments.clear();
-    info->conditionReferences.clear();
-    info->timingSignals.clear();
-    info->signalDependencies.clear();
+    return a.instanceName == b.instanceName && a.moduleName == b.moduleName;
+}
+bool sameSourceFact(const SubroutineCallInfo& a, const SubroutineCallInfo& b)
+{
+    return a.subroutineName == b.subroutineName;
+}
+bool sameSourceFact(const AssignmentInfo& a, const AssignmentInfo& b)
+{
+    // Name and access-path projections are derived from these same bound references.
+    return a.exactValueForward == b.exactValueForward && sameReference(a.leftReference, b.leftReference)
+        && sameReferences(a.rightReferences, b.rightReferences);
+}
+bool sameSourceFact(const ConditionReferenceInfo& a, const ConditionReferenceInfo& b)
+{
+    return sameReferences(a.references, b.references);
+}
+bool sameSourceFact(const TimingSignalInfo& a, const TimingSignalInfo& b)
+{
+    return a.edgeSensitive == b.edgeSensitive && sameReference(a.reference, b.reference);
 }
 
 void appendModuleInstantiation(RelationshipExtractionInfo& result,
@@ -150,7 +159,7 @@ void appendSubroutineCall(RelationshipExtractionInfo& result,
 }
 
 auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
-                             const slang::SourceManager* sm,
+                             CompilationValueBindings& bindings,
                              std::function<bool()> isCancelled = nullptr,
                              bool* cancellationReached = nullptr)
 {
@@ -171,7 +180,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
                 inst.body.visit(v);
                 return;
             }
-            appendModuleInstantiation(result, sm, inst);
+            if (bindings.includesOutput(inst.location)) appendModuleInstantiation(result, bindings.source, inst);
             if (cancelled())
                 return;
             v.visitDefault(inst);
@@ -179,7 +188,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const CallExpression& call) {
             if (cancelled())
                 return;
-            appendSubroutineCall(result, sm, call);
+            if (bindings.includesOutput(call.sourceRange.start())) appendSubroutineCall(result, bindings.source, call);
             if (cancelled())
                 return;
             v.visitDefault(call);
@@ -187,7 +196,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const AssignmentExpression& assignment) {
             if (cancelled())
                 return;
-            appendAssignmentInfo(result.assignments, assignment, sm);
+            if (bindings.includesOutput(assignment.sourceRange.start())) appendAssignmentInfo(result.assignments, assignment, bindings);
             if (cancelled())
                 return;
             v.visitDefault(assignment);
@@ -195,9 +204,10 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const ContinuousAssignSymbol& continuousAssign) {
             if (cancelled())
                 return;
+            if (!bindings.includesOutput(continuousAssign.getAssignment().sourceRange.start())) return;
             if (appendContinuousAssignmentInfo(result.assignments,
                                                continuousAssign,
-                                               sm)) {
+                                               bindings)) {
                 return;
             }
             if (cancelled())
@@ -208,7 +218,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
             if (cancelled())
                 return;
             for (const auto& condition : stmt.conditions)
-                appendConditionReference(result.conditionReferences, sm, *condition.expr);
+                appendConditionReference(result.conditionReferences, bindings, *condition.expr);
             if (cancelled())
                 return;
             v.visitDefault(stmt);
@@ -216,12 +226,12 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const CaseStatement& stmt) {
             if (cancelled())
                 return;
-            appendConditionReference(result.conditionReferences, sm, stmt.expr);
+            appendConditionReference(result.conditionReferences, bindings, stmt.expr);
             for (const auto& item : stmt.items) {
                 if (cancelled())
                     return;
                 for (const Expression* expr : item.expressions)
-                    appendConditionReference(result.conditionReferences, sm, *expr);
+                    appendConditionReference(result.conditionReferences, bindings, *expr);
             }
             if (cancelled())
                 return;
@@ -230,12 +240,12 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const PatternCaseStatement& stmt) {
             if (cancelled())
                 return;
-            appendConditionReference(result.conditionReferences, sm, stmt.expr);
+            appendConditionReference(result.conditionReferences, bindings, stmt.expr);
             for (const auto& item : stmt.items) {
                 if (cancelled())
                     return;
                 if (item.filter)
-                    appendConditionReference(result.conditionReferences, sm, *item.filter);
+                    appendConditionReference(result.conditionReferences, bindings, *item.filter);
             }
             if (cancelled())
                 return;
@@ -245,7 +255,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
             if (cancelled())
                 return;
             if (stmt.stopExpr)
-                appendConditionReference(result.conditionReferences, sm, *stmt.stopExpr);
+                appendConditionReference(result.conditionReferences, bindings, *stmt.stopExpr);
             if (cancelled())
                 return;
             v.visitDefault(stmt);
@@ -253,7 +263,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const RepeatLoopStatement& stmt) {
             if (cancelled())
                 return;
-            appendConditionReference(result.conditionReferences, sm, stmt.count);
+            appendConditionReference(result.conditionReferences, bindings, stmt.count);
             if (cancelled())
                 return;
             v.visitDefault(stmt);
@@ -261,7 +271,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const ForeachLoopStatement& stmt) {
             if (cancelled())
                 return;
-            appendConditionReference(result.conditionReferences, sm, stmt.arrayRef);
+            appendConditionReference(result.conditionReferences, bindings, stmt.arrayRef);
             if (cancelled())
                 return;
             v.visitDefault(stmt);
@@ -269,7 +279,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const WhileLoopStatement& stmt) {
             if (cancelled())
                 return;
-            appendConditionReference(result.conditionReferences, sm, stmt.cond);
+            appendConditionReference(result.conditionReferences, bindings, stmt.cond);
             if (cancelled())
                 return;
             v.visitDefault(stmt);
@@ -277,7 +287,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const DoWhileLoopStatement& stmt) {
             if (cancelled())
                 return;
-            appendConditionReference(result.conditionReferences, sm, stmt.cond);
+            appendConditionReference(result.conditionReferences, bindings, stmt.cond);
             if (cancelled())
                 return;
             v.visitDefault(stmt);
@@ -285,7 +295,7 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
         [&, cancelled](auto& v, const SignalEventControl& event) {
             if (cancelled())
                 return;
-            appendTimingSignal(result.timingSignals, sm, event);
+            appendTimingSignal(result.timingSignals, bindings, event);
             if (cancelled())
                 return;
             v.visitDefault(event);
@@ -295,7 +305,9 @@ auto makeRelationshipVisitor(RelationshipExtractionInfo& result,
 bool collectWorkspaceRelationships(
     Compilation& compilation,
     QHash<QString, RelationshipExtractionInfo>* grouped,
-    const std::function<bool()>& isCancelled)
+    const std::function<bool()>& isCancelled, SlangSignalCaptures* captures,
+    const std::function<void(const QVector<ModuleInstantiationInfo>&)>& instancesReady,
+    const SlangTracePriority* tracePriority, const SlangOutputScope* outputScope)
 {
     if (!grouped)
         return false;
@@ -305,76 +317,64 @@ bool collectWorkspaceRelationships(
     if (cancelled())
         return false;
 
-    if (cancelled())
-        return false;
-
     RelationshipExtractionInfo allRelationships;
     const RootSymbol& root = compilation.getRoot();
     const slang::SourceManager* sm = compilation.getSourceManager();
     if (!sm || cancelled())
         return false;
 
+    CompilationValueBindings bindings(sm, outputScope);
+    const bool served = collectRequestedSlangSignal(compilation, bindings, isCancelled, tracePriority);
     bool cancellationReached = false;
     auto visitor = makeRelationshipVisitor(allRelationships,
-                                           sm,
+                                           bindings,
                                            isCancelled,
                                            &cancellationReached);
     root.visit(visitor);
-    if (!cancellationReached && !cancelled())
-        allRelationships.signalDependencies = collectSlangSignalDependencies(compilation, isCancelled);
-    if (cancellationReached || cancelled()) {
-        clearRelationshipInfo(&allRelationships);
+    if (instancesReady && !cancellationReached && !cancelled())
+        instancesReady(allRelationships.moduleInstantiations);
+    if (cancellationReached || cancelled())
         return false;
-    }
 
-    // Stage the complete grouping separately so cancellation never publishes
-    // a mixture of relationship facts from different files.
     QHash<QString, RelationshipExtractionInfo> staged = *grouped;
-    for (const ModuleInstantiationInfo& item
-         : std::as_const(allRelationships.moduleInstantiations)) {
-        if (cancelled())
-            return false;
-        RelationshipExtractionInfo one;
-        one.moduleInstantiations.append(item);
-        appendRelationshipInfoForFile(staged, item.sourceRange.fileName, one);
-    }
-    for (const SubroutineCallInfo& item
-         : std::as_const(allRelationships.subroutineCalls)) {
-        if (cancelled())
-            return false;
-        RelationshipExtractionInfo one;
-        one.subroutineCalls.append(item);
-        appendRelationshipInfoForFile(staged, item.sourceRange.fileName, one);
-    }
-    for (const AssignmentInfo& item
-         : std::as_const(allRelationships.assignments)) {
-        if (cancelled())
-            return false;
-        RelationshipExtractionInfo one;
-        one.assignments.append(item);
-        appendRelationshipInfoForFile(staged, item.sourceRange.fileName, one);
-    }
-    for (const ConditionReferenceInfo& item
-         : std::as_const(allRelationships.conditionReferences)) {
-        if (cancelled())
-            return false;
-        RelationshipExtractionInfo one;
-        one.conditionReferences.append(item);
-        appendRelationshipInfoForFile(staged, item.sourceRange.fileName, one);
-    }
-    for (const TimingSignalInfo& item
-         : std::as_const(allRelationships.timingSignals)) {
-        if (cancelled())
-            return false;
-        RelationshipExtractionInfo one;
-        one.timingSignals.append(item);
-        appendRelationshipInfoForFile(staged, item.sourceRange.fileName, one);
-    }
-    for (const auto& item : std::as_const(allRelationships.signalDependencies)) {
+    QHash<QString,QString> ownerFiles;
+    auto group = [&](auto member) {
+        auto input = std::move(allRelationships.*member);
+        QHash<QString, QHash<QPair<int,int>,qsizetype>> previous;
+        for (auto& item : input) {
+            if (cancelled()) return false;
+            const auto& range = item.sourceRange;
+            auto file = ownerFiles.constFind(range.fileName);
+            if (file == ownerFiles.cend()) file = ownerFiles.insert(range.fileName, normalizedSourceFileName(range.fileName));
+            if (file->isEmpty()) continue;
+            auto& rows = staged[*file].*member;
+            if (captures) {
+                // The index keeps the first occurrence. An elaborated copy of the
+                // same source can still bind different declarations or selectors.
+                auto last = previous[*file].tryEmplace({range.line, range.column}, -1).iterator;
+                if (last.value() >= 0) {
+                    const auto& other = rows.at(last.value());
+                    const auto& r = other.sourceRange;
+                    if (other.lineNumber == item.lineNumber && r.fileName == range.fileName
+                        && r.endLine == range.endLine && r.endColumn == range.endColumn
+                        && r.position == range.position && r.length == range.length && sameSourceFact(other,item))
+                        continue;
+                }
+                last.value() = rows.size();
+            }
+            rows.append(std::move(item));
+        }
+        return true;
+    };
+    if (!group(&RelationshipExtractionInfo::moduleInstantiations) || !group(&RelationshipExtractionInfo::subroutineCalls)
+        || !group(&RelationshipExtractionInfo::assignments) || !group(&RelationshipExtractionInfo::conditionReferences)
+        || !group(&RelationshipExtractionInfo::timingSignals))
+        return false;
+    auto signalBatches = collectSlangSignalDependencies(compilation, bindings, isCancelled, captures, served ? nullptr : tracePriority);
+    for (auto it = signalBatches.begin(); it != signalBatches.end(); ++it) {
         if (cancelled()) return false;
-        RelationshipExtractionInfo one;
-        one.signalDependencies.append(item);
-        appendRelationshipInfoForFile(staged,item.evidence.fileName,one);
+        const auto file = normalizedSourceFileName(it.key());
+        if (!file.isEmpty()) staged[file].signalBatches += std::move(it.value());
     }
     if (cancelled())
         return false;
@@ -386,10 +386,12 @@ bool collectWorkspaceRelationships(
 } // namespace
 
 QHash<QString, RelationshipExtractionInfo> slang_collectors::relationships(
-    Compilation& compilation, const std::function<bool()>& cancelled)
+    Compilation& compilation, const std::function<bool()>& cancelled, SlangSignalCaptures* captures,
+    const std::function<void(const QVector<ModuleInstantiationInfo>&)>& instancesReady,
+    const SlangTracePriority* tracePriority, const SlangOutputScope* outputScope)
 {
     QHash<QString, RelationshipExtractionInfo> grouped;
-    if (!collectWorkspaceRelationships(compilation, &grouped, cancelled))
+    if (!collectWorkspaceRelationships(compilation, &grouped, cancelled, captures, instancesReady, tracePriority, outputScope))
         return {};
     return grouped;
 }

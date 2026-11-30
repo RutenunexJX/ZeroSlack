@@ -9,8 +9,8 @@ namespace SymbolAnalyzerWorkspace {
 
 WorkspaceAnalysisResult buildWorkspaceAnalysisResult(
     const QStringList& svFiles,
-    const QList<SemanticSymbolRecord>& allRecords,
-    const QList<EffectiveValueFact>& effectiveValueFacts,
+    QList<SemanticSymbolRecord> allRecords,
+    QList<EffectiveValueFact> effectiveValueFacts,
     std::function<bool()> isCancelled,
     const QHash<QString, QString>& analyzedFileContents = {});
 

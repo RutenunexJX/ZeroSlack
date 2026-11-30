@@ -51,12 +51,17 @@ endif()
 zeroslack_domain_exports(zeroslack_documents documents)
 
 add_library(zeroslack_semantic ${ZEROSLACK_CORE_LIBRARY_TYPE} ${ZEROSLACK_SEMANTIC_SOURCES})
+if(MINGW AND NOT ZLIB_ROOT)
+    find_path(ZLIB_INCLUDE_DIR zlib.h HINTS ${CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES})
+    find_library(ZLIB_LIBRARY_RELEASE NAMES z HINTS ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES})
+endif()
+find_package(ZLIB 1.2.9 REQUIRED)
 add_library(ZeroSlack::Semantic ALIAS zeroslack_semantic)
 target_include_directories(zeroslack_semantic PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PRIVATE src/semantic src/analysis src/editor src/documents src/completion
             src/insights src/settings src/integrations/pinloom src/integrations/suite)
 target_link_libraries(zeroslack_semantic PUBLIC Qt6::Core zeroslack_documents
-    PRIVATE slang::slang)
+    PRIVATE slang::slang ZLIB::ZLIB)
 target_compile_definitions(zeroslack_semantic PRIVATE ZEROSLACK_SEMANTIC_GENERATOR_VERSION="${PROJECT_VERSION}")
 if(ZEROSLACK_SHARED_CORE)
     target_compile_definitions(zeroslack_semantic PUBLIC ZEROSLACK_SEMANTIC_SHARED=1)

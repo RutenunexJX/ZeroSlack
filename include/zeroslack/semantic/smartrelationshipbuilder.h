@@ -17,6 +17,7 @@
 
 class SemanticIndexSnapshot;
 struct SemanticSymbolRecord;
+struct SlangSignalBindings;
 
 struct RelationshipToAdd {
     int fromId;
@@ -58,6 +59,19 @@ public:
         const QStringList& includeDirs,
         const QHash<QString, QString>& defines,
         const RelationshipExtractionInfo* precomputedRelationshipInfo = nullptr);
+    QVector<RelationshipToAdd> computeRelationships(
+        const QString& fileName, const QString& content,
+        const QList<SemanticSymbolRecord>& fileSymbolRecords, const SemanticIndexSnapshot* snapshot,
+        const QStringList& includeDirs, const QHash<QString, QString>& defines,
+        const RelationshipExtractionInfo* precomputedRelationshipInfo, SlangSignalBindings* bindings);
+    QVector<RelationshipToAdd> computeRelationships(
+        const QString& fileName, const QString& content,
+        const QList<SemanticSymbolRecord>& fileSymbolRecords, const SemanticIndexSnapshot* snapshot,
+        const QStringList& includeDirs, const QHash<QString, QString>& defines,
+        const RelationshipExtractionInfo* precomputedRelationshipInfo, SlangSignalBindings* bindings,
+        const QVector<RelationshipToAdd>* preparedInstantiations);
+    QVector<RelationshipToAdd> computeModuleInstantiations(const QString& file,
+        const SemanticIndexSnapshot& snapshot, const QVector<ModuleInstantiationInfo>& instances);
     QHash<QString, RelationshipExtractionInfo> extractWorkspaceRelationshipInfo(
         const QStringList& filePaths,
         const QStringList& includeDirs,
@@ -70,6 +84,8 @@ public:
         const QStringList& orderedFilePaths) const;
 
     void cancelAnalysis();
+    void bindSignalDeclarations(const QString& fileName, const SemanticIndexSnapshot& snapshot,
+                                SlangSignalBindings& bindings);
     void resetCancellation();
     bool isCancelled() const { return cancelled; }
 
@@ -106,6 +122,7 @@ private:
         QHash<QString, QString> defines;
     };
 
+    void bindSignalDeclarations(const AnalysisContext& context, SlangSignalBindings& bindings);
     void setupAnalysisContextFromRecords(
         const QString& fileName,
         const QList<SemanticSymbolRecord>& fileSymbolRecords,

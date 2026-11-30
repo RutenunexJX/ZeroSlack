@@ -16,9 +16,15 @@ QList<SemanticRelationshipResult> SemanticIndex::getRelationshipResults(
     const SymbolStableKey& key,
     bool outgoing) const
 {
+    return getRelationshipResults(key,outgoing,{});
+}
+
+QList<SemanticRelationshipResult> SemanticIndex::getRelationshipResults(
+    const SymbolStableKey& key, bool outgoing, const QList<SymbolRelationshipEngine::RelationType>& types) const
+{
     QList<SemanticRelationshipResult> result;
-    const QList<SemanticRelationship> relationships =
-        relationshipsForStableKey(key, outgoing);
+    if (!m_snapshot) return result;
+    const auto relationships = m_snapshot->relationshipsOfTypes(key,outgoing,types);
     result.reserve(relationships.size());
     for (const SemanticRelationship& relationship : relationships) {
         SemanticRelationshipResult item;

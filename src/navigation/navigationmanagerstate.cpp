@@ -90,6 +90,7 @@ void NavigationManager::NavigationCaches::clearDesignHierarchy()
     designStructureFingerprint.clear();
     designAnchorFingerprint.clear();
     designSnapshotGeneration = 0;
+    designSnapshot.reset();
     designHierarchyValid = false;
 }
 

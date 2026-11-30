@@ -694,6 +694,8 @@ public:
     QList<SemanticRelationshipResult> getRelationshipResults(
         const SymbolStableKey& key,
         bool outgoing = true) const;
+    QList<SemanticRelationshipResult> getRelationshipResults(
+        const SymbolStableKey& key, bool outgoing, const QList<SymbolRelationshipEngine::RelationType>& types) const;
 
     QList<SemanticDiagnostic> getDiagnostics(const QString& fileName = QString()) const;
 

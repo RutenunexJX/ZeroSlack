@@ -77,6 +77,9 @@ set(ZEROSLACK_SEMANTIC_SOURCES
     src/semantic/semanticindexmodulecontexthelpers.h
     src/semantic/semanticindexrelationships.cpp
     src/semantic/semanticindexsnapshot.cpp
+    src/semantic/semanticrelationshiprows.h
+    src/semantic/semanticrelationshipanchors.h
+    src/semantic/semanticpresentationremap.h
     src/semantic/semanticindexsnapshotpublication.cpp
     src/semantic/semanticindexsnapshotqueries.cpp
     src/semantic/semanticindexstore.cpp
@@ -90,6 +93,7 @@ set(ZEROSLACK_SEMANTIC_SOURCES
     src/semantic/slangmanagerdiagnostics.cpp
     src/semantic/slangmanagerrelationships.cpp
     src/semantic/slangsignaldependencies.cpp
+    src/semantic/slangsignalcapture.h
     src/semantic/slangsignaldependencies.h
     src/semantic/slangmanagersymbols.cpp
     src/semantic/slangpreprocessorfacts.cpp
@@ -103,6 +107,7 @@ set(ZEROSLACK_SEMANTIC_SOURCES
     src/semantic/slangsymbolcollectorhelpers.h
     src/semantic/slangsymbolpresentation.cpp
     src/semantic/slangsymbolpresentation.h
+    src/semantic/slangoutputscope.h
     src/semantic/smartrelationshipbuilder.cpp
     src/semantic/smartrelationshipbuilderanalysis.cpp
     src/semantic/smartrelationshipbuildercontext.cpp

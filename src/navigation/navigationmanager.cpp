@@ -235,7 +235,8 @@ QString NavigationManager::setDesignTop(const QString& moduleName, const QString
     if (!navigationService || !navigationWidget) return tr("Design is unavailable.");
     QList<SemanticSymbolRecord> matches;
     const auto scope = getSystemVerilogFiles();
-    for (const auto& module : navigationService->availableModules()) {
+    SemanticIndex designIndex(currentDesignSnapshot());
+    for (const auto& module : NavigationService(&designIndex).availableModules()) {
         if (module.name != moduleName || (!definitionFile.isEmpty() && !EditorFileIdentity::same(module.location.fileName, definitionFile))) continue;
         if (std::any_of(scope.cbegin(), scope.cend(), [&](const auto& file) { return EditorFileIdentity::same(file, module.location.fileName); })) matches.append(module);
     }
@@ -349,10 +350,7 @@ void NavigationManager::onSymbolAnalysisCompleted(const QString& fileName, int s
         // The file list is unchanged.
         break;
     case DesignHierarchyView:
-        if (navigationService
-            && caches.designHierarchyValid
-            && caches.designSnapshotGeneration
-                   == navigationService->semanticSnapshotRevision()) {
+        if (navigationService && usesDesignSnapshot(currentDesignSnapshot())) {
             break;
         }
         refreshDesignHierarchy();
@@ -368,10 +366,7 @@ void NavigationManager::onBatchSymbolAnalysisCompleted(
     Q_UNUSED(totalSymbols)
 
     if (currentView == DesignHierarchyView) {
-        if (navigationService
-            && caches.designHierarchyValid
-            && caches.designSnapshotGeneration
-                   == navigationService->semanticSnapshotRevision()) {
+        if (navigationService && usesDesignSnapshot(currentDesignSnapshot())) {
             return;
         }
         refreshDesignHierarchy();

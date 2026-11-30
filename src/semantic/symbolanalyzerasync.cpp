@@ -36,6 +36,13 @@ QString normalizedAsyncAnalysisFileName(const QString& fileName)
 SymbolAnalyzer::SymbolAnalyzer(QObject *parent)
     : QObject(parent)
 {
+    connect(this, &SymbolAnalyzer::semanticAnalysisCommitted, this, &SymbolAnalyzer::clearDesignPreview);
+    connect(this, &SymbolAnalyzer::semanticAnalysisFailed, this, &SymbolAnalyzer::clearDesignPreview);
+    connect(this, &SymbolAnalyzer::workspaceAnalysisExpired, this, &SymbolAnalyzer::clearDesignPreview);
+    connect(this, &SymbolAnalyzer::semanticAnalysisDropped, this, [this](const SemanticAnalysisRequest& request) {
+        if (!workspaceAnalysisRequest || workspaceAnalysisRequest->generation == request.generation)
+            clearDesignPreview();
+    });
     semanticAnalysisThreadPool.setMaxThreadCount(1);
     semanticAnalysisThreadPool.setThreadPriority(QThread::LowPriority);
     semanticAnalysisThreadPool.setObjectName(
@@ -170,10 +177,12 @@ void SymbolAnalyzer::cancelWorkspaceAnalysisAndWait()
 void SymbolAnalyzer::expireWorkspaceAnalysis()
 {
     ++workspaceAnalysisGeneration;
+    emit workspaceIndexFileProgress(0, 0);
     const bool hadPendingPublication =
         pendingWorkspacePublication != nullptr;
     if (workspaceAnalysisCancelFlag)
         workspaceAnalysisCancelFlag->store(true, std::memory_order_relaxed);
+    clearDesignPreview();
     cancelWorkspacePublication();
     if (!workspaceAnalysisWatcher || !workspaceAnalysisWatcher->isRunning()) {
         if (hadPendingPublication)
@@ -197,6 +206,7 @@ void SymbolAnalyzer::requestCancelAllAnalyses()
     const auto pendingRequest = pendingCompatibilityRequest;
     ++workspaceAnalysisGeneration;
     ++workspaceEpoch;
+    if (!shutdownStarted) emit workspaceIndexFileProgress(0, 0);
     if (workspaceAnalysisCancelFlag)
         workspaceAnalysisCancelFlag->store(true, std::memory_order_relaxed);
     for (const auto& cancellation :
@@ -205,6 +215,7 @@ void SymbolAnalyzer::requestCancelAllAnalyses()
             cancellation->store(true, std::memory_order_relaxed);
     }
     overlayProject = {};
+    clearDesignPreview();
     pendingCompatibilityRequest.reset();
     pendingCompatibilityCancellation = {};
     pendingFileDocuments.clear();

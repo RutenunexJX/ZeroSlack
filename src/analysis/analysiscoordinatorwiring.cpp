@@ -102,6 +102,12 @@ void AnalysisCoordinator::connectSchedulerSignals()
             });
     if (NavigationManager* navigation =
             dependencies.navigationManagerObject()) {
+        navigation->setDesignPreviewProvider([source = QPointer<AnalysisScheduler>(scheduler)](const ProjectSnapshot& project) {
+            return source ? source->workspaceDesignSnapshot(project) : SemanticSnapshotToken{};
+        });
+        connect(scheduler, &AnalysisScheduler::workspaceDesignChanged, navigation, [navigation] {
+            navigation->refreshDesignHierarchy();
+        });
         connect(navigation,
                 &NavigationManager::navigationTelemetry,
                 this,

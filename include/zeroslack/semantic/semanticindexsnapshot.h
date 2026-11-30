@@ -4,8 +4,10 @@
 #include <zeroslack/semantic/semanticindex.h>
 #include <zeroslack/semantic/semanticsharddirectory.h>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <condition_variable>
+#include <functional>
 
 #include <QHash>
 #include <QList>
@@ -14,6 +16,8 @@
 
 struct DesignHierarchyReport;
 class HierarchyService;
+class SemanticRelationshipRows;
+class SemanticDependencyGraph;
 
 class SemanticIndexSnapshot
 {
@@ -79,15 +83,29 @@ public:
     SemanticIndexSnapshot withRelationshipsReplacingFiles(
         const QStringList& fileNames,
         const QList<SemanticRelationship>& relationships) const;
+    SemanticIndexSnapshot withCapturedSignalRelationships(const QString& fileName,
+        const QList<SemanticRelationship>& ordinary, qsizetype insertAt,
+        const SemanticRelationshipRows& captured, const QList<int>& declarationHandles) const;
 
     QList<SemanticRelationship> relationshipsForStableKey(
         const SymbolStableKey& key,
         bool outgoing = true) const;
+    struct SignalFilter {
+        QString instance;
+        std::optional<SignalDependencyKind> kind;
+        bool targetSubtree = false;
+    };
+    QList<SemanticRelationship> relationshipsForStableKey(
+        const SymbolStableKey& key, bool outgoing, const SignalFilter& filter) const;
+    QList<SemanticRelationship> relationshipsOfTypes(const SymbolStableKey& key, bool outgoing,
+        const QList<SymbolRelationshipEngine::RelationType>& types) const;
     QList<SemanticDiagnostic> getDiagnostics(const QString& fileName = QString()) const;
     QList<SemanticRelationship> relationships() const;
     QList<SemanticDiagnostic> diagnostics() const;
     QHash<QString, QString> fileContents() const;
     const QHash<QString, QString>& fileContentsView() const;
+    const SemanticDependencyGraph* dependencyGraph() const { return m_dependencies.get(); }
+    SemanticIndexSnapshot withDependencyGraph(const SemanticDependencyGraph& graph) const;
     // Whole-workspace views are lazy compatibility adapters. Incremental
     // workers and queries use immutable per-file shards instead.
     const QList<SemanticSymbolRecord>& symbolRecordsView() const;
@@ -100,11 +118,21 @@ public:
     QStringList relationshipOwnerFiles() const { return m_relationshipsByOwner.keys(); }
     int symbolRecordCount(const QString& fileName) const;
     QList<SemanticRelationship> relationshipsOwnedByFile(const QString& fileName) const;
+    int relationshipCount(const QString& owner) const;
+    int relationshipPatternCount() const;
+    QList<SemanticRelationship> relationshipBatch(const QString& owner, int first, int count) const;
     QStringList relationshipOwnersTouchingFiles(const QStringList& files) const;
     qsizetype logicalBytes() const;
 
 private:
+    friend class SemanticWorkspaceCache;
     friend class HierarchyService;
+    friend class SemanticSourceRemapper;
+    SemanticIndexSnapshot withReplacedSymbolShards(const QList<SemanticFileSymbolUpdate>& updates) const;
+    SemanticIndexSnapshot withRemappedSource(const SemanticFileSymbolUpdate& update,
+        const QList<SemanticDiagnostic>& diagnostics,
+        const std::function<bool(SemanticSourceRange&)>& remapRange,
+        const std::function<QString(const QString&)>& remapProcess) const;
     struct HierarchyCache {
         std::mutex mutex;
         std::condition_variable changed;
@@ -125,9 +153,10 @@ private:
         QSet<QString> referencedFiles;
     };
     struct RelationshipShard {
-        QList<SemanticRelationship> records;
-        QHash<QString, QList<int>> outgoing, incoming;
+        std::shared_ptr<const SemanticRelationshipRows> rows;
+        QHash<int, QList<int>> outgoing, incoming;
         QSet<QString> endpointFiles;
+        QHash<QString, int> multiplicities;
     };
     struct RecordAddress {
         QString file;
@@ -155,6 +184,7 @@ private:
     QHash<QString, QList<SemanticDiagnostic>> m_rawDiagnosticsByFile;
     std::shared_ptr<const DiagnosticView> m_diagnosticView;
     QHash<QString, QString> m_fileContents;
+    std::shared_ptr<const SemanticDependencyGraph> m_dependencies;
     // Only non-canonical keys need alias entries. Bind identities when their
     // source is published/replaced, never by scanning inputs during a query.
     QHash<QString, QString> m_contentIdentityByAlias;
@@ -169,7 +199,12 @@ private:
     void replaceSymbolShard(const QString& file, QList<SemanticSymbolRecord> records);
     void replaceFileContent(const QString& file, const QString& text, const QString& identity);
     void removeFileContent(const QString& file);
-    void replaceRelationshipShard(const QString& owner, const QList<SemanticRelationship>& records);
+    void replaceRelationshipShard(const QString& owner, QList<SemanticRelationship> records);
+    std::shared_ptr<SemanticRelationshipRows> bindRelationshipRows(QList<SemanticRelationship> records) const;
+    bool installRelationshipRows(const QString& owner, std::shared_ptr<const SemanticRelationshipRows> rows,
+                                 bool validateOccurrences);
+    QList<SemanticRelationship> lookupRelationships(const SymbolStableKey& key, bool outgoing,
+        const SignalFilter* filter, const QList<SymbolRelationshipEngine::RelationType>& types = {}) const;
     void rebuildDiagnosticView(int maxDiagnostics);
     void resetViews() {
         m_flatViews = std::make_shared<FlatViews>();

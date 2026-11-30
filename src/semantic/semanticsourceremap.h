@@ -9,6 +9,7 @@
 #include <memory>
 
 class SemanticIndexSnapshot;
+class TriviaPositionMap;
 
 class SemanticSourceRemapper
 {
@@ -31,6 +32,12 @@ public:
         const QString& newText,
         const SourceTextDelta& delta,
         std::uint64_t documentRevision = 0);
+private:
+    friend class IncrementalSemanticAnalysisWorker;
+    static std::shared_ptr<const SemanticIndexSnapshot> remapCompatibleSnapshot(
+        std::shared_ptr<const SemanticIndexSnapshot> snapshot, const QString& fileName,
+        const QString& oldText, const QString& newText, const TriviaPositionMap& positions,
+        std::uint64_t documentRevision, std::uint64_t computationRevision, QList<EffectiveValueFact>& facts);
 };
 
 #endif // SEMANTICSOURCEREMAP_H

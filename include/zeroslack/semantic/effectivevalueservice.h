@@ -125,6 +125,13 @@ struct EffectiveValueFact {
     std::uint64_t computationRevision = 0;
     std::uint64_t documentRevision = 0;
 
+    QString sourceIdentityAtAnchor() const
+    {
+        return QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8")
+            .arg(fileName).arg(startPosition).arg(endPosition).arg(int(kind)).arg(int(effectiveScopeKind))
+            .arg(qualifiedScopePath, instancePath, anchorInstancePath);
+    }
+
     bool isValid() const
     {
         return !fileName.isEmpty()

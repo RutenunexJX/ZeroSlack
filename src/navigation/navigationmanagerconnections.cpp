@@ -406,8 +406,7 @@ void NavigationManager::onDesignNodeDoubleClicked(const DesignHierarchyNode& nod
 void NavigationManager::navigateToDesignNodeFile(const QString& filePath, int lineNumber, const DesignHierarchyNode& input)
 {
     if (filePath.isEmpty() || !navigationService) return;
-    if (!input.id.isEmpty() && (!caches.designHierarchyValid
-        || caches.designSnapshotGeneration != navigationService->semanticSnapshotRevision())) {
+    if (!input.id.isEmpty() && !usesDesignSnapshot(currentDesignSnapshot())) {
         pendingNavigationNode = input.id;
         pendingNavigationInstantiation = filePath == input.instanceFile && lineNumber == input.instanceLine;
         refreshDesignHierarchy(); return;

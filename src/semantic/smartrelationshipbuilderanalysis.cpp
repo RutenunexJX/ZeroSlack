@@ -2,6 +2,7 @@
 #include "semanticindexsnapshot.h"
 #include "symboltaxonomy.h"
 #include "semanticanalysisinput.h"
+#include "semanticrelationshipanchors.h"
 
 namespace {
 QString rootNameForAccessPath(const QString& accessPath)
@@ -24,12 +25,7 @@ QString instanceAccessPath(const QString& instanceName,
     QString result = instanceName.trimmed();
     if (result.isEmpty())
         result = QStringLiteral("<unnamed>");
-    if (sourceRange.line > 0) {
-        result += QStringLiteral("@%1:%2")
-            .arg(sourceRange.line)
-            .arg(sourceRange.column);
-    }
-    return result;
+    return result + instanceLocationSuffix(sourceRange);
 }
 }
 
@@ -227,21 +223,27 @@ void SmartRelationshipBuilder::analyzeVariableReferences(const QString& content,
 void SmartRelationshipBuilder::analyzeSignalDependencies(const QString& content, AnalysisContext& context)
 {
     ensureRelationshipInfo(content,context);
-    for (const auto& captured : std::as_const(context.relationshipInfo.signalDependencies)) {
-        if (checkCancellation(context.currentFileName)) return;
-        const int to=findValueHandle(captured.to,{},context,captured.evidence.line);
-        if (to<0) continue;
-        const int from=findValueHandle(captured.from,{},context,captured.evidence.line);
-        auto fact=std::make_shared<SemanticSignalDependency>(captured.dependency);
-        if (from<0) {
-            fact->kind=SignalDependencyKind::Coverage;
-            fact->boundary=SignalStorageBoundary::Unknown;
-            fact->complete=false;
-            fact->limitations << QStringLiteral("The dependency source is not present in this snapshot.");
+    auto batches = context.relationshipInfo.signalBatches;
+    if (!context.relationshipInfo.signalDependencies.isEmpty())
+        batches.prepend({context.relationshipInfo.signalDependencies,{},{}});
+    for (const auto& batch : std::as_const(batches)) {
+        for (const auto& captured : batch.rows) {
+            if (checkCancellation(context.currentFileName)) return;
+            const int to=findValueHandle(captured.to,{},context,captured.evidence.line);
+            if (to<0) continue;
+            const int from=findValueHandle(captured.from,{},context,captured.evidence.line);
+            auto fact=std::make_shared<SemanticSignalDependency>(batch.concrete(captured.dependency));
+            if (from<0) {
+                fact->kind=SignalDependencyKind::Coverage;
+                fact->boundary=SignalStorageBoundary::Unknown;
+                fact->complete=false;
+                fact->limitations << QStringLiteral("The dependency source is not present in this snapshot.");
+            }
+            RelationshipToAdd item{from<0 ? to : from,to,SymbolRelationshipEngine::SIGNAL_DEPENDENCY,
+                captured.dependency.processKind,100,captured.evidence,captured.from.accessPath,
+                captured.to.accessPath,fact->bitwiseForward,fact};
+            if (collectResults) collectResults->append(std::move(item));
         }
-        RelationshipToAdd item{from<0 ? to : from,to,SymbolRelationshipEngine::SIGNAL_DEPENDENCY,
-            captured.dependency.processKind,100,captured.evidence,captured.from.accessPath,captured.to.accessPath,fact->bitwiseForward,fact};
-        if (collectResults) collectResults->append(std::move(item));
     }
 }
 

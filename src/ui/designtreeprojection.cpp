@@ -39,8 +39,10 @@ std::shared_ptr<DesignTreeProjection> DesignTreeProjection::build(const DesignHi
         DesignTreeRow row; row.id="section/"+title; row.name=title; row.category=true; result->append(row);
     }
     // Work runs on the navigation worker against one immutable publication.
-    const auto contents=token.snapshot?token.snapshot->fileContents():QHash<QString,QString>();
-    const auto dependencies=SemanticDependencyGraph::build(project,contents,cancelled);
+    const auto* published = token.snapshot ? token.snapshot->dependencyGraph() : nullptr;
+    const auto dependencies = published && published->isValidFor(project) ? *published
+        : SemanticDependencyGraph::build(project, token.snapshot ? token.snapshot->fileContents()
+                                                               : QHash<QString, QString>(), cancelled);
     const auto facts=dependencies.fileFacts();
     QSet<QString> known, uncertain;
     for(auto it=facts.cbegin();it!=facts.cend();++it) {
@@ -185,6 +187,32 @@ std::shared_ptr<DesignTreeProjection> DesignTreeProjection::build(const DesignHi
         }
         addFile(file,proven?"section/Unreferenced":"section/Pending",
             proven?"Not referenced by either selected top or its dependencies":"Reference status pending; workspace analysis or top selection is incomplete",{});
+    }
+    // The automatic hierarchy already resolved instantiation and cycle roots.
+    // Keep each definition's file identity, including same-name definitions.
+    QList<int> candidates;
+    QHash<QString, int> subtreeSizes;
+    for (int i = 0; i < report.nodes.size(); ++i) {
+        const auto& node = report.nodes.at(i);
+        ++subtreeSizes[node.rootId];
+        if (node.independentModuleRoot) candidates.append(i);
+    }
+    std::stable_sort(candidates.begin(), candidates.end(), [&](int a, int b) {
+        return subtreeSizes.value(report.nodes.at(a).id) > subtreeSizes.value(report.nodes.at(b).id);
+    });
+    if (!candidates.isEmpty()) {
+        DesignTreeRow group;
+        group.id = QStringLiteral("section/Candidates");
+        group.parentId = QStringLiteral("section/Sources");
+        group.name = QStringLiteral("Candidate tops");
+        group.category = true;
+        result->append(group);
+        for (int i : candidates) {
+            const auto& node = report.nodes.at(i);
+            auto row = instance(node, group.id + '/' + node.definitionId, group.id);
+            row.type = QDir(project.workspaceRoot).relativeFilePath(node.definitionFile);
+            result->append(std::move(row));
+        }
     }
     QCryptographicHash fingerprint(QCryptographicHash::Sha256);
     for(const auto& row:result->nodes){fingerprint.addData(row.id.toUtf8());fingerprint.addData(row.parentId.toUtf8());}

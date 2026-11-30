@@ -1,5 +1,6 @@
 #include <zeroslack/semantic/semanticworkspacecache.h>
 #include "semanticindexsnapshot.h"
+#include "semanticrelationshiprows.h"
 #include <slang/util/VersionInfo.h>
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -14,37 +15,51 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QtEndian>
+#include <zlib.h>
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
 namespace {
-constexpr quint32 protocol = 1;
+constexpr quint32 protocol = 3;
 constexpr qint64 maximumPayload = 256 * 1024 * 1024;
 constexpr qint64 maximumDecoded = 512 * 1024 * 1024;
 constexpr qint64 maximumInputBytes = 128 * 1024 * 1024;
 constexpr quint32 maximumItems = 2'000'000;
 const QByteArray magic("ZSSEM001",8);
 
-struct InvalidCache : std::runtime_error { InvalidCache() : std::runtime_error("Invalid semantic cache") {} };
+struct InvalidCache : std::runtime_error {
+    explicit InvalidCache(const char* reason="Invalid semantic cache") : std::runtime_error(reason) {}
+};
 
 // Every allocation is checked against both the remaining input and a shared
 // budget. Qt's unbounded container/string extraction is deliberately avoided.
 class Codec {
 public:
-    Codec(QByteArray& bytes, bool reading, std::function<bool()> cancelled = {})
-        : buffer(&bytes), reading(reading), cancelled(std::move(cancelled)) {
+    Codec(QByteArray& bytes, bool reading, std::function<bool()> cancelled = {}, bool packed = false,
+          qint64 allocationBudget = maximumDecoded)
+        : buffer(&bytes), reading(reading), cancelled(std::move(cancelled)), packed(packed), bytes(bytes),
+          budget(allocationBudget) {
         buffer.open(reading ? QIODevice::ReadOnly : QIODevice::WriteOnly);
         stream.setDevice(&buffer); stream.setVersion(QDataStream::Qt_6_0);
         stream.setByteOrder(QDataStream::LittleEndian);
     }
     template<class... T> void operator()(T&... values) { (value(values), ...); }
-    bool atEnd() const { return buffer.atEnd(); }
+    bool atEnd() const { return packed ? cursor == bytes.size() : buffer.atEnd(); }
+    qint64 remainingBudget() const { return budget; }
     void check(qint64 allocation = 0) {
-        if ((cancelled && cancelled()) || stream.status()!=QDataStream::Ok
-            || buffer.pos()>maximumPayload || allocation<0 || allocation>budget) throw InvalidCache();
+        if (allocation<0 || allocation>budget) throw InvalidCache("Decoded semantic cache block exceeds allocation limit");
+        if (packed) {
+            const auto position = reading ? cursor : bytes.size();
+            if (position >= nextCheck) {
+                if (position > maximumPayload || (cancelled && cancelled())) throw InvalidCache();
+                nextCheck = position + 16384;
+            }
+        } else if ((cancelled && cancelled()) || stream.status()!=QDataStream::Ok
+                   || buffer.pos()>maximumPayload) throw InvalidCache();
         budget -= allocation;
     }
     template<class T> void value(T& item) {
@@ -65,23 +80,57 @@ public:
         } else visit(*this,item);
     }
     void value(QString& text) {
+        if (packed) {
+            quint32 code = 0;
+            if (!reading) {
+                if (!text.isNull()) {
+                    if (text.isEmpty()) code = 1;
+                    else {
+                        const auto found = stringIds.constFind(text);
+                        if (found != stringIds.cend()) code = found.value();
+                        else {
+                            if (stringIds.size() >= maximumItems) throw InvalidCache();
+                            code = 2;
+                            stringIds.insert(text, quint32(stringIds.size()) + 3);
+                        }
+                    }
+                }
+            }
+            scalar(code);
+            if (code != 2) {
+                if (reading) {
+                    if (code > 2 && code - 3 >= strings.size()) throw InvalidCache();
+                    text = code == 0 ? QString() : code == 1 ? QStringLiteral("") : strings.at(code - 3);
+                }
+                return;
+            }
+        }
         quint32 size=text.isNull() ? 0xffffffffu : quint32(text.size()*2);
         scalar(size);
-        if(size==0xffffffffu) { if(reading) text=QString(); return; }
+        if(size==0xffffffffu) {
+            if(packed) throw InvalidCache();
+            if(reading) text=QString();
+            return;
+        }
         if(size%2 || size>maximumPayload) throw InvalidCache();
         if(reading) {
             requireBytes(size); check(size); text=QString(size/2,Qt::Uninitialized);
-            if(stream.readRawData(reinterpret_cast<char*>(text.data()),size)!=size) throw InvalidCache();
+            raw(reinterpret_cast<char*>(text.data()),size);
 #if Q_BYTE_ORDER == Q_BIG_ENDIAN
             qFromLittleEndian<quint16>(text.constData(),size/2,text.data());
 #endif
         } else {
+            if(packed) check(qint64(size)+sizeof(QString));
 #if Q_BYTE_ORDER == Q_BIG_ENDIAN
             QString little=text; qToLittleEndian<quint16>(text.constData(),size/2,little.data());
-            stream.writeRawData(reinterpret_cast<const char*>(little.constData()),size);
+            raw(reinterpret_cast<const char*>(little.constData()),size);
 #else
-            stream.writeRawData(reinterpret_cast<const char*>(text.constData()),size);
+            raw(reinterpret_cast<const char*>(text.constData()),size);
 #endif
+        }
+        if (packed && reading) {
+            if (text.isEmpty() || strings.size() >= maximumItems) throw InvalidCache();
+            check(sizeof(QString)); strings.append(text);
         }
         check();
     }
@@ -90,8 +139,8 @@ public:
         if(size==0xffffffffu) { if(reading) bytes=QByteArray(); return; }
         if(size>maximumPayload) throw InvalidCache();
         if(reading) { requireBytes(size); check(size); bytes.resize(size);
-            if(stream.readRawData(bytes.data(),size)!=size) throw InvalidCache(); }
-        else stream.writeRawData(bytes.constData(),size);
+            raw(bytes.data(),size); }
+        else { if(packed) check(size); raw(bytes.constData(),size); }
         check();
     }
     template<class T> void value(QList<T>& items) {
@@ -114,23 +163,67 @@ public:
         bool present=bool(item); value(present);
         if(reading) { if(!present) item.reset(); else { check(sizeof(T)); auto decoded=std::make_shared<T>();
             value(*decoded); item=std::move(decoded); } }
-        else if(present) value(const_cast<T&>(*item));
+        else if(present) { if(packed) check(sizeof(T)); value(const_cast<T&>(*item)); }
     }
 private:
     QBuffer buffer;
     QDataStream stream;
     bool reading;
     std::function<bool()> cancelled;
-    qint64 budget=maximumDecoded;
-    void requireBytes(qint64 count) { if(count>buffer.bytesAvailable()) throw InvalidCache(); }
+    bool packed;
+    QByteArray& bytes;
+    qsizetype cursor=0, nextCheck=0;
+    QHash<QString,quint32> stringIds;
+    QList<QString> strings;
+    qint64 budget;
+    void requireBytes(qint64 count) {
+        if(count>(packed ? bytes.size()-cursor : buffer.bytesAvailable())) throw InvalidCache();
+    }
+    void raw(char* data, quint32 size) {
+        if (!packed) {
+            if (stream.readRawData(data,size)!=size) throw InvalidCache();
+        } else {
+            requireBytes(size); std::memcpy(data,bytes.constData()+cursor,size); cursor+=size;
+        }
+    }
+    void raw(const char* data, quint32 size) {
+        if (!packed) stream.writeRawData(data,size);
+        else {
+            if (size>maximumPayload-bytes.size()) throw InvalidCache();
+            bytes.append(data,size);
+        }
+    }
     template<class T> void scalar(T& item) {
-        if(reading) { requireBytes(sizeof(T)); stream>>item; } else stream<<item;
+        if (packed) {
+            using U = std::make_unsigned_t<T>;
+            if (reading) {
+                U value = 0;
+                for (unsigned shift = 0;; shift += 7) {
+                    requireBytes(1);
+                    const quint8 byte = quint8(bytes.constData()[cursor++]);
+                    if (shift >= sizeof(T)*8 || U(byte & 127) > (std::numeric_limits<U>::max() >> shift))
+                        throw InvalidCache();
+                    value |= U(byte & 127) << shift;
+                    if (!(byte & 128)) break;
+                }
+                if constexpr (std::is_signed_v<T>) item = T((value >> 1) ^ (U(0) - (value & 1)));
+                else item = T(value);
+            } else {
+                U value = U(item);
+                if constexpr (std::is_signed_v<T>) value = (value << 1) ^ (U(0) - U(item < 0));
+                char encoded[(sizeof(T)*8+6)/7]; int length=0;
+                while (value >= 128) { encoded[length++]=char((value & 127) | 128); value >>= 7; }
+                encoded[length++]=char(value); bytes.append(encoded,length);
+            }
+        } else if(reading) { requireBytes(sizeof(T)); stream>>item; } else stream<<item;
         check();
     }
     quint32 size(qsizetype current, qsizetype cost) {
+        if(current>maximumItems) throw InvalidCache();
         quint32 count=quint32(current); scalar(count);
         if(count>maximumItems) throw InvalidCache();
-        if(reading) { requireBytes(count); check(qint64(count)*cost); }
+        if(reading) requireBytes(count);
+        if(reading || packed) check(qint64(count)*cost);
         return count;
     }
     template<class Map> void map(Map& items) {
@@ -188,11 +281,91 @@ FIELDS(SemanticModuleInstantiationFact,ownerName,targetName,instanceName,constru
 FIELDS(SemanticFileDependencyFacts,fileName,includeNames,moduleDeclarations,packageDeclarations,macroDefinitions,apiDeclarations,instantiatedModules,moduleInstantiations,importedPackages,macroUses,symbolReferences,parseError)
 #undef FIELDS
 
+// A block has its own string table and allocation budget. The entire archive
+// additionally retains the original disk and uncompressed byte ceilings.
+class Blocks {
+public:
+    Blocks(QByteArray& payload, const std::function<bool()>& cancelled)
+        : payload(payload), cancelled(cancelled) {}
+    template<class F> void write(qint64& budget,F encode) {
+        QByteArray bytes;
+        Codec codec(bytes,false,cancelled,true,budget); encode(codec);
+        budget=codec.remainingBudget();
+        account(bytes.size());
+        const auto compressed=qCompress(bytes,1);
+        if(compressed.isEmpty() || compressed.size()+4>maximumPayload-payload.size())
+            throw InvalidCache("Semantic cache exceeds the on-disk size limit");
+        char size[4]; qToLittleEndian(quint32(compressed.size()),size);
+        payload.append(size,4); payload.append(compressed);
+    }
+    template<class F> void read(qint64& budget,F decode) {
+        if(payload.size()-cursor<8) throw InvalidCache();
+        const auto size=qFromLittleEndian<quint32>(payload.constData()+cursor);
+        cursor+=4;
+        if(size<4 || size>payload.size()-cursor) throw InvalidCache();
+        const auto rawSize=qFromBigEndian<quint32>(payload.constData()+cursor);
+        account(rawSize);
+        // qUncompress treats its size prefix as a hint and may grow past it.
+        // Give zlib a fixed destination, and require it to consume exactly this block.
+        QByteArray bytes(rawSize,Qt::Uninitialized);
+        uLongf written=rawSize;
+        uLong consumed=size-4;
+        const auto status=uncompress2(reinterpret_cast<Bytef*>(bytes.data()),&written,
+            reinterpret_cast<const Bytef*>(payload.constData()+cursor+4),&consumed);
+        if(status!=Z_OK || written!=rawSize || consumed!=size-4) throw InvalidCache();
+        cursor+=size;
+        Codec codec(bytes,true,cancelled,true,budget); decode(codec);
+        if(!codec.atEnd()) throw InvalidCache();
+        budget=codec.remainingBudget();
+    }
+    bool atEnd() const { return cursor==payload.size(); }
+private:
+    void account(qsizetype size) {
+        if((cancelled && cancelled()) || size<=0 || size>maximumPayload || size>maximumDecoded-total)
+            throw InvalidCache("Semantic cache exceeds the uncompressed size limit or was cancelled");
+        total+=size;
+    }
+    QByteArray& payload;
+    const std::function<bool()>& cancelled;
+    qsizetype cursor=0, total=0;
+};
+
+struct Layout {
+    int recordCount=0;
+    QList<int> factCounts, edgeCounts;
+    QStringList owners;
+    void validate(const QStringList& files) const {
+        const auto validCounts=[](const QList<int>& counts) {
+            qint64 total=0;
+            for(int count:counts) if(count<0 || (total+=count)>maximumItems) return false;
+            return true;
+        };
+        if(recordCount<0 || recordCount>maximumItems || qint64(recordCount)*sizeof(SemanticSymbolRecord)>maximumDecoded
+            || factCounts.size()!=files.size() || edgeCounts.size()!=owners.size()
+            || QSet<QString>(files.cbegin(),files.cend()).size()!=files.size()
+            || QSet<QString>(owners.cbegin(),owners.cend()).size()!=owners.size()
+            || !validCounts(factCounts) || !validCounts(edgeCounts)) throw InvalidCache();
+        // Bound the expanded compatibility view across all owners, even when
+        // the wire representation stores fewer templates.
+        qint64 edgeBytes=0;
+        for(int count:edgeCounts) edgeBytes+=qint64(count)*sizeof(SemanticRelationship);
+        if(edgeBytes>maximumDecoded) throw InvalidCache("Semantic relationship rows exceed allocation limit");
+    }
+};
+template<class F> void batches(int count,int step,F run) {
+    for(int first=0;first<count;first+=step) run(first,qMin(count,first+step));
+}
+void edgeFields(Codec& c,SemanticRelationship& edge) {
+    auto& [from,to,type,fromKey,toKey,fromPath,toPath,provenance,confidence,evidence,range,exact,dependency]=edge;
+    c(type,fromPath,toPath,provenance,confidence,evidence,range,exact,dependency);
+}
+
 QString generator()
 {
     return QStringLiteral("zeroslack-semantic/") + QStringLiteral(ZEROSLACK_SEMANTIC_GENERATOR_VERSION)
         + QStringLiteral("/slang-%1.%2.%3/").arg(slang::VersionInfo::getMajor()).arg(slang::VersionInfo::getMinor()).arg(slang::VersionInfo::getPatch())
-        + QString::fromUtf8(slang::VersionInfo::getHash().data(),slang::VersionInfo::getHash().size());
+        + QString::fromUtf8(slang::VersionInfo::getHash().data(),slang::VersionInfo::getHash().size())
+        + QStringLiteral("/source-anchors-v2");
 }
 QByteArray sha(const QByteArray& bytes) { return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex(); }
 QString normalized(const QString& path) { return SemanticInputCapture::pathKey(path); }
@@ -234,7 +407,7 @@ bool cleanInputs(const SemanticAnalysisRequest& request, const SemanticAnalysisI
     return true;
 }
 
-QByteArray readPayload(const QString& path, const QByteArray& config)
+QByteArray readPayload(const QString& path, QByteArray& savedConfiguration, int& version)
 {
     QFile file(path);
     if(!file.open(QIODevice::ReadOnly) || file.size()<12 || file.size()>maximumPayload+16396) throw InvalidCache();
@@ -243,8 +416,10 @@ QByteArray readPayload(const QString& path, const QByteArray& config)
     quint32 headerSize=0; stream>>headerSize;
     if(headerSize>16384 || headerSize>file.bytesAvailable()) throw InvalidCache();
     const auto manifest=QJsonDocument::fromJson(file.read(headerSize)).object();
-    if(manifest.value("protocol").toInt()!=int(protocol) || manifest.value("generator").toString()!=generator()
-        || !manifest.value("complete").toBool() || manifest.value("configuration").toString().toLatin1()!=config
+    version=manifest.value("protocol").toInt();
+    savedConfiguration = manifest.value("configuration").toString().toLatin1();
+    if((version<1 || version>int(protocol)) || manifest.value("generator").toString()!=generator()
+        || !manifest.value("complete").toBool() || savedConfiguration.size()!=64
         || manifest.value("payloadBytes").toInteger()!=file.bytesAvailable()) throw InvalidCache();
     auto bytes=file.readAll();
     if(file.error()!=QFileDevice::NoError || bytes.size()>maximumPayload
@@ -267,6 +442,75 @@ void validateRecords(const QList<SemanticSymbolRecord>& records,
         if(!identities.contains(edge.fromStableKey.toString()) || !identities.contains(edge.toStableKey.toString())) throw InvalidCache();
 }
 }
+
+// Numeric references are local to this shard on disk. The caller binds each
+// template's declaration endpoints once to the fresh snapshot.
+class SemanticRelationshipCacheCodec {
+public:
+    template<class PatternIO>
+    static void transfer(Blocks& blocks, bool reading, SemanticRelationshipRows& rows,
+                         int count, PatternIO patternIO) {
+        qint64 budget = maximumDecoded;
+        auto block = [&](auto operation) {
+            if (reading) blocks.read(budget,operation);
+            else blocks.write(budget,operation);
+        };
+        int patterns=int(rows.patternCount()), objects=int(rows.objects.size()), processes=int(rows.processes.size());
+        block([&](Codec& c){c(patterns,objects,processes);});
+        if (patterns < 0 || patterns > count || (count && !patterns) || objects < 0
+            || objects > qint64(count)*2 || processes < 0 || processes > count) throw InvalidCache();
+        batches(patterns,2048,[&](int first,int end) {
+            block([&](Codec& c) {
+                c.check(qint64(end-first)*sizeof(SemanticRelationship));
+                for (int i=first;i<end;++i) {
+                    auto& pattern = reading ? rows.patterns.emplace_back() : rows.patterns[i];
+                    patternIO(c,pattern);
+                }
+            });
+        });
+        QSet<SemanticRelationshipRows::Object> uniqueObjects;
+        batches(objects,4096,[&](int first,int end) {
+            block([&](Codec& c) {
+                c.check(qint64(end-first)*sizeof(SemanticRelationshipRows::Object));
+                for (int i=first;i<end;++i) {
+                    auto& object = reading ? rows.objects.emplaceBack()
+                        : const_cast<SemanticRelationshipRows::Object&>(rows.objects.at(i));
+                    c(object.first,object.second);
+                    if (reading && uniqueObjects.contains(object)) throw InvalidCache();
+                    if (reading) uniqueObjects.insert(object);
+                }
+            });
+        });
+        QSet<QString> uniqueProcesses;
+        batches(processes,4096,[&](int first,int end) {
+            block([&](Codec& c) {
+                c.check(qint64(end-first)*sizeof(QString));
+                for (int i=first;i<end;++i) {
+                    auto& process = reading ? rows.processes.emplaceBack() : const_cast<QString&>(rows.processes.at(i));
+                    c(process);
+                    if (reading && uniqueProcesses.contains(process)) throw InvalidCache();
+                    if (reading) uniqueProcesses.insert(process);
+                }
+            });
+        });
+        batches(count,4096,[&](int first,int end) {
+            block([&](Codec& c) {
+                c.check(qint64(end-first)*sizeof(SemanticRelationshipRows::Occurrence));
+                for (int i=first;i<end;++i) {
+                    auto& row = reading ? rows.occurrences.emplaceBack()
+                        : const_cast<SemanticRelationshipRows::Occurrence&>(rows.occurrences.at(i));
+                    c(row.pattern,row.fromObject,row.toObject,row.process);
+                    if (!reading) continue;
+                    if (row.pattern < 0 || row.pattern >= patterns) throw InvalidCache();
+                    if (rows.patterns[row.pattern].signalDependency) {
+                        if (row.fromObject<0 || row.fromObject>=objects || row.toObject<0
+                            || row.toObject>=objects || row.process<0 || row.process>=processes) throw InvalidCache();
+                    } else if (row.fromObject!=-1 || row.toObject!=-1 || row.process!=-1) throw InvalidCache();
+                }
+            });
+        });
+    }
+};
 
 QString SemanticWorkspaceCache::directory(const QString& workspace, bool localFallback)
 {
@@ -296,10 +540,16 @@ std::optional<WorkspaceAnalysisResult> SemanticWorkspaceCache::restore(
     for(bool fallback:{false,true}) try {
         if(cancelled && cancelled()) return {};
         QElapsedTimer phase; phase.start();
+        int version=0;
+        QByteArray savedConfiguration;
         auto bytes=readPayload(directory(request.project.workspaceRoot,fallback)+"/current.zscache",
-            configuration(request.project,request.runtimePolicy,bands));
+            savedConfiguration,version);
         Codec codec(bytes,true,cancelled);
-        SemanticAnalysisInput saved; codec(saved);
+        Blocks blocks(bytes,cancelled);
+        qint64 metadataBudget=maximumDecoded;
+        SemanticAnalysisInput saved;
+        if(version==1) codec(saved);
+        else blocks.read(metadataBudget,[&](Codec& block){block(saved);});
         for(const auto& source:saved.sources) if(source.overridden) throw InvalidCache();
         WorkspaceAnalysisResult result;
         result.cacheReadMs=phase.restart();
@@ -316,8 +566,39 @@ std::optional<WorkspaceAnalysisResult> SemanticWorkspaceCache::restore(
         QHash<QString,QList<EffectiveValueFact>> facts;
         QHash<QString,SemanticFileDependencyFacts> dependencyFacts;
         QHash<QString,QStringList> observed;
-        codec(contentFiles,records,relationships,diagnostics,facts,dependencyFacts,observed,result.fileAnalysisBands);
-        if(!codec.atEnd()) throw InvalidCache();
+        Layout layout;
+        const auto validateConfiguration = [&] {
+            // Earlier cache headers include editor scheduling bands. Verify the complete
+            // stored key against today's semantic inputs, then apply today's priorities.
+            if (configuration(request.project, request.runtimePolicy, result.fileAnalysisBands) != savedConfiguration)
+                throw InvalidCache();
+            result.fileAnalysisBands = bands;
+        };
+        if(version==1) {
+            codec(contentFiles,records,relationships,diagnostics,facts,dependencyFacts,observed,result.fileAnalysisBands);
+            if(!codec.atEnd()) throw InvalidCache();
+            validateConfiguration();
+        } else {
+            blocks.read(metadataBudget,[&](Codec& block){block(contentFiles,layout.recordCount,layout.factCounts,layout.owners,
+                layout.edgeCounts,diagnostics,dependencyFacts,observed,result.fileAnalysisBands);});
+            validateConfiguration();
+            layout.validate(contentFiles);
+            batches(layout.recordCount,64,[&](int first,int end) {
+                blocks.read(metadataBudget,[&](Codec& block) {
+                    block.check(qint64(end-first)*sizeof(SemanticSymbolRecord));
+                    for(int i=first;i<end;++i) block(records.emplaceBack());
+                });
+            });
+            for(int f=0;f<contentFiles.size();++f) {
+                auto& values=facts[contentFiles.at(f)];
+                batches(layout.factCounts.at(f),2048,[&](int first,int end) {
+                    blocks.read(metadataBudget,[&](Codec& block) {
+                        block.check(qint64(end-first)*sizeof(EffectiveValueFact));
+                        for(int i=first;i<end;++i) block(values.emplaceBack());
+                    });
+                });
+            }
+        }
         validateRecords(records,relationships,saved);
         QHash<QString,QString> contents;
         for(const auto& file:contentFiles) {
@@ -357,8 +638,67 @@ std::optional<WorkspaceAnalysisResult> SemanticWorkspaceCache::restore(
             auto& source=captured->sources[normalized(it.key())]; source.overridden=true; source.rawSha256.clear();
         }
         result.input=std::move(captured);
-        result.preparedSnapshot=std::make_shared<SemanticIndexSnapshot>(SemanticIndexSnapshot::fromSymbolRecords(
+        auto snapshot=std::make_shared<SemanticIndexSnapshot>(SemanticIndexSnapshot::fromSymbolRecords(
             std::move(records),std::move(relationships),std::move(diagnostics),std::move(contents)));
+        if(version!=1) {
+            for(int file=0;file<layout.owners.size();++file) {
+                const auto& owner=layout.owners.at(file);
+                QHash<QString,QString> evidenceOwners;
+                const auto checkOwner = [&](const SemanticRelationship& edge) {
+                    auto evidence=edge.evidenceRange.fileName;
+                    if(evidence.isEmpty()) evidence=snapshot->recordForProjectionHandle(edge.fromId).stableKey.fileName;
+                    auto found=evidenceOwners.constFind(evidence);
+                    if(found==evidenceOwners.cend()) found=evidenceOwners.insert(evidence,normalized(evidence));
+                    if(*found!=owner) throw InvalidCache();
+                };
+                if (version == 3) {
+                    auto rows = std::make_shared<SemanticRelationshipRows>();
+                    QHash<int,std::pair<int,SymbolStableKey>> bindings;
+                    const auto bind = [&](int& handle,SymbolStableKey& key) {
+                        if (handle<=0 || handle>layout.recordCount) throw InvalidCache();
+                        auto found=bindings.constFind(handle);
+                        if (found==bindings.cend()) {
+                            const auto source=snapshot->recordForProjectionHandle(handle);
+                            const auto bound=snapshot->getSymbolRecordByStableKey(source.stableKey);
+                            if (!bound.stableKey.isValid()) throw InvalidCache();
+                            found=bindings.insert(handle,{bound.localHandle,bound.stableKey});
+                        }
+                        handle=found->first;
+                        key=found->second;
+                    };
+                    SemanticRelationshipCacheCodec::transfer(blocks,true,*rows,layout.edgeCounts.at(file),
+                        [&](Codec& block,SemanticRelationship& edge) {
+                            block(edge.fromId,edge.toId);
+                            bind(edge.fromId,edge.fromStableKey);
+                            bind(edge.toId,edge.toStableKey);
+                            edgeFields(block,edge);
+                            checkOwner(edge);
+                        });
+                    if (!snapshot->installRelationshipRows(owner,std::move(rows),true)) throw InvalidCache();
+                    continue;
+                }
+                QList<SemanticRelationship> edges;
+                qint64 shardBudget=maximumDecoded;
+                batches(layout.edgeCounts.at(file),4096,[&](int first,int end) {
+                    blocks.read(shardBudget,[&](Codec& block) {
+                        for(int i=first;i<end;++i) {
+                            auto& edge=edges.emplaceBack();
+                            block(edge.fromId,edge.toId);
+                            if(edge.fromId<=0 || edge.fromId>layout.recordCount
+                                || edge.toId<=0 || edge.toId>layout.recordCount) throw InvalidCache();
+                            edgeFields(block,edge);
+                            checkOwner(edge);
+                        }
+                    });
+                });
+                const auto previous=snapshot->relationshipCount();
+                snapshot->replaceRelationshipShard(owner,std::move(edges));
+                if(snapshot->relationshipCount()-previous!=layout.edgeCounts.at(file)) throw InvalidCache();
+            }
+            if(!blocks.atEnd()) throw InvalidCache();
+        }
+        snapshot->m_dependencies = std::make_shared<const SemanticDependencyGraph>(result.dependencyGraph);
+        result.preparedSnapshot=std::move(snapshot);
         result.preparedEffectiveFactsState=EffectiveValueService::prepareDocumentFactsState(std::move(facts),
             result.preparedSnapshot->fileContentsView(),{},revisions,revision);
         result.preparedRelationshipState=std::make_shared<SymbolRelationshipEngine::PreparedRelationshipState>();
@@ -381,9 +721,10 @@ bool SemanticWorkspaceCache::store(const PublishedWorkspaceSemanticState& state,
     const std::function<bool()>& cancelled, QString* reason)
 {
     const auto fail=[&](const QString& detail) { if(reason) *reason=detail; return false; };
+    QString section=QStringLiteral("inputs");
     try {
         if(!state.project.isOpen() || !state.project.sourceDiscoveryComplete || !state.input || !state.snapshot
-            || state.logicalBytes>maximumDecoded || !state.dependencyGraph.isValidFor(state.project)
+            || !state.dependencyGraph.isValidFor(state.project)
             || (cancelled && cancelled())) return fail("ineligible");
         SemanticAnalysisRequest request; request.project=state.project; request.runtimePolicy=state.policy;
         SemanticInputCapture disk(request);
@@ -395,20 +736,53 @@ bool SemanticWorkspaceCache::store(const PublishedWorkspaceSemanticState& state,
             if(!input.sources.contains(normalized(file)) || !input.sources.value(normalized(file)).readable
                 || input.sources.value(normalized(file)).text!=contents.value(file)) return fail("snapshot/input mismatch");
         auto records=state.snapshot->symbolRecordsView();
-        auto relationships=state.snapshot->relationshipsView();
-        QHash<int,SymbolStableKey> identities;
-        for(const auto& record:std::as_const(records)) identities.insert(record.localHandle,record.stableKey);
-        for(auto& edge:relationships) {
-            if(!edge.fromStableKey.isValid()) edge.fromStableKey=identities.value(edge.fromId);
-            if(!edge.toStableKey.isValid()) edge.toStableKey=identities.value(edge.toId);
-        }
-        validateRecords(records,relationships,input);
+        validateRecords(records,{},input);
+        QHash<int,int> wireIds;
+        for(int i=0;i<records.size();++i) wireIds.insert(records.at(i).localHandle,i+1);
         auto diagnostics=state.snapshot->rawDiagnostics();
         QHash<QString,QList<EffectiveValueFact>> facts;
         for(const auto& file:contentFiles) facts.insert(file,EffectiveValueService::capturedFacts(state.facts,file,contents.value(file)));
         auto dependencyFacts=state.dependencyGraph.fileFacts(); auto observed=state.dependencyGraph.observedIncludeFiles(); auto valueBands=bands;
-        QByteArray payload; Codec codec(payload,false,cancelled);
-        codec(input,contentFiles,records,relationships,diagnostics,facts,dependencyFacts,observed,valueBands);
+        Layout layout; layout.recordCount=records.size(); layout.owners=state.snapshot->relationshipOwnerFiles();
+        layout.owners.sort();
+        for(const auto& file:contentFiles) layout.factCounts.append(facts.constFind(file)->size());
+        for(const auto& file:layout.owners) layout.edgeCounts.append(state.snapshot->relationshipCount(file));
+        layout.validate(contentFiles);
+        QByteArray payload; Blocks blocks(payload,cancelled);
+        qint64 metadataBudget=maximumDecoded;
+        blocks.write(metadataBudget,[&](Codec& block){block(input);});
+        section=QStringLiteral("workspace metadata");
+        blocks.write(metadataBudget,[&](Codec& block){block(contentFiles,layout.recordCount,layout.factCounts,layout.owners,
+            layout.edgeCounts,diagnostics,dependencyFacts,observed,valueBands);});
+        section=QStringLiteral("symbol records");
+        batches(layout.recordCount,64,[&](int first,int end) {
+            blocks.write(metadataBudget,[&](Codec& block){
+                block.check(qint64(end-first)*sizeof(SemanticSymbolRecord));
+                for(int i=first;i<end;++i) block(const_cast<SemanticSymbolRecord&>(records.at(i)));
+            });
+        });
+        section=QStringLiteral("effective values");
+        for(const auto& file:contentFiles) {
+            const auto& values=facts.constFind(file).value();
+            batches(values.size(),2048,[&](int first,int end) {
+                blocks.write(metadataBudget,[&](Codec& block){
+                    block.check(qint64(end-first)*sizeof(EffectiveValueFact));
+                    for(int i=first;i<end;++i) block(const_cast<EffectiveValueFact&>(values.at(i)));
+                });
+            });
+        }
+        for(const auto& owner:layout.owners) {
+            section=QStringLiteral("relationships in ")+QFileInfo(owner).fileName();
+            // Codec's write path only reads its input. Keep Qt lists shared
+            // with the immutable publication while its queries run concurrently.
+            const auto& rows = *state.snapshot->m_relationshipsByOwner.value(owner)->rows;
+            SemanticRelationshipCacheCodec::transfer(blocks,false,const_cast<SemanticRelationshipRows&>(rows),int(rows.size()),
+                [&](Codec& block,SemanticRelationship& edge) {
+                    int from=wireIds.value(edge.fromId), to=wireIds.value(edge.toId);
+                    if(!from || !to) throw InvalidCache();
+                    block(from,to); edgeFields(block,edge);
+                });
+        }
         const auto manifest=QJsonDocument(QJsonObject{{"protocol",int(protocol)},{"generator",generator()},
             {"configuration",QString::fromLatin1(configuration(state.project,state.policy,bands))},
             {"complete",true},{"payloadBytes",payload.size()},{"sha256",QString::fromLatin1(sha(payload))}}).toJson(QJsonDocument::Compact);
@@ -432,5 +806,5 @@ bool SemanticWorkspaceCache::store(const PublishedWorkspaceSemanticState& state,
             if(reason) reason->clear(); return true;
         }
         return fail("no writable cache location");
-    } catch(const std::exception&) { return fail("cache limit, invalid values, or cancellation"); }
+    } catch(const std::exception& error) { return fail(section + QStringLiteral(": ") + QString::fromUtf8(error.what())); }
 }

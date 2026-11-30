@@ -242,15 +242,7 @@ QList<RelationshipResult> RelationshipService::findRelationships(const Relations
         : resolveSubjectSymbolRecord(normalized).stableKey;
     if (!subjectStableKey.isValid())
         return result;
-    const QList<SemanticRelationshipResult> relationships =
-        semanticIndex()->getRelationshipResults(subjectStableKey,
-                                                normalized.outgoing);
-
-    for (const SemanticRelationshipResult& rel : relationships) {
-        if (!typeMatches(rel.relationship.type, normalized.types))
-            continue;
-        result.append(rel);
-    }
+    result = semanticIndex()->getRelationshipResults(subjectStableKey,normalized.outgoing,normalized.types);
     sortRelationshipResults(result, normalized.outgoing);
 
     return result;
@@ -598,13 +590,6 @@ RelationshipBrowseQuery RelationshipService::normalizedQuery(
     RelationshipBrowseQuery normalized = query;
     normalized.fileName = normalizedRelationshipFileName(query.fileName);
     return normalized;
-}
-
-bool RelationshipService::typeMatches(
-    SymbolRelationshipEngine::RelationType type,
-    const QList<SymbolRelationshipEngine::RelationType>& allowedTypes) const
-{
-    return allowedTypes.isEmpty() || allowedTypes.contains(type);
 }
 
 RelationshipService::RelationshipService(SemanticSnapshotToken snapshot)

@@ -17,6 +17,7 @@
 #include "tsdocument.h"
 #include <zeroslack/semantic/semanticworkspacecache.h>
 #include <zeroslack/semantic/hierarchyservice.h>
+#include <zeroslack/semantic/signaltraceservice.h>
 
 namespace {
 int checks = 0, failures = 0;
@@ -59,6 +60,74 @@ struct Harness {
  }
 };
 ProjectSnapshot single(const QString& root, const QString& name){ProjectSnapshot p;p.workspaceRoot=root;p.systemVerilogFiles={QDir(root).filePath(name+".sv")};p.allFiles=p.systemVerilogFiles;p.includeDirs={root};write(p.systemVerilogFiles.first(),"module "+name+"; logic data; endmodule\n");return p;}
+void indexFileProgress(const QString& root) {
+    auto project = single(root, "first");
+    project.sourceDiscoveryComplete = true;
+    const QString second = root + "/second.sv";
+    write(second, "module second(input wire a, output wire y); assign y=a; endmodule\n");
+    project.systemVerilogFiles.append(second);
+    project.allFiles = project.systemVerilogFiles;
+    SemanticAnalysisRequest request;
+    request.project = project;
+    request.generation = 1;
+    request.reason = SemanticAnalysisReason::WorkspaceOpen;
+    request.changedFiles = project.systemVerilogFiles;
+    request.impactHint = SemanticChangeImpact::WorkspaceConfig;
+    for (const bool stopAfterFirst : {false, true}) {
+        bool cancelled = false;
+        QList<QPair<int, int>> counts;
+        const auto result = IncrementalSemanticAnalysisWorker::analyze(
+            request, {}, {}, [&] { return cancelled; }, {}, {}, {}, {}, [&](int done, int total) {
+                counts.append({done, total});
+                if (stopAfterFirst && done == 1) cancelled = true;
+            });
+        if (stopAfterFirst) {
+            expect("cancelled file indexing never reports unprocessed files",
+                   result.cancelled && !result.preparedSnapshot && counts == QList<QPair<int,int>>{{0,2},{1,2}});
+        } else {
+            expect("file count advances as individual index shards finish",
+                   result.preparedSnapshot && counts == QList<QPair<int,int>>{{0,2},{1,2},{2,2}});
+        }
+    }
+}
+void tracePublication(const QString& root) {
+ for (const QString mode : {QStringLiteral("commit"),QStringLiteral("edit"),QStringLiteral("cancel")}) {
+  Harness h;
+  const auto projectRoot=root+"/"+mode;
+  auto project=single(projectRoot,"top");project.sourceDiscoveryComplete=true;
+  const QString file=project.systemVerilogFiles.first();
+  write(file,"module top(input wire a, output wire y);assign y=a;endmodule\n");
+  std::shared_ptr<WorkspaceSignalTracePreview> observed;
+  bool delivered=false,isolated=false,invalidated=false;
+  std::atomic_bool armed=false;
+  h.analyzer.setWorkspaceWorkerStartGateForTesting([&](const auto& cancelled) {
+   while (!armed.load() && !cancelled()) QThread::msleep(1);
+  });
+  QObject::connect(&h.analyzer,&SymbolAnalyzer::workspaceSignalTraceChanged,[&] {
+   const auto preview=h.analyzer.workspaceTracePreview(project);
+   if (!preview) return;
+   observed=preview;
+   if (!preview->isReady()) {
+    preview->request(file,"a");armed.store(true);return;
+   }
+   delivered=true;
+   auto other=project;other.workspaceRoot=projectRoot+"/different";
+   isolated=!h.analyzer.workspaceTracePreview(other);
+   if(mode=="edit") {
+    h.analyzer.invalidateDesignSource(file);
+    invalidated=!preview->request(file,"a").isValid();
+   } else if (mode=="cancel") {
+    h.analyzer.expireWorkspaceAnalysis();
+    invalidated=!preview->request(file,"a").isValid();
+   }
+  });
+  const bool committed=h.run(project);
+  expect("trace-only consumer receives scoped results for the current workspace",delivered && isolated);
+  expect("source edits and cancellation immediately invalidate outstanding preview handles",mode=="commit" || invalidated);
+  expect("full publication and cancellation retire the scoped handle",observed && !observed->isReady()
+         && committed==(mode!="cancel"));
+ }
+}
 void retainedInputs(const QString& root){
  auto a=single(root+"/a","a");auto b=single(root+"/b","b");Harness h;
  expect("cold A commits",h.run(a)&&h.slang);const auto original=SemanticIndex::getInstance()->snapshot();
@@ -138,6 +207,132 @@ void rawDiagnostics(const QString& root){
  if(mapped)for(int i=0;i<count;++i)mapped &= after->rawDiagnostics().at(i).line==before->rawDiagnostics().at(i).line+2;
  expect("suppressed diagnostic source ranges advance with the same publication",mapped);
  p.systemVerilogFiles.clear();p.allFiles.clear();expect("deleted file cannot be revived by old raw diagnostics",h.run(p)&&SemanticIndex::getInstance()->snapshot()->rawDiagnosticCount()==0);
+}
+void scopedSlangOutputs(const QString& root) {
+    auto project = single(root, "parent");
+    const auto parent = project.systemVerilogFiles.first(), child = root + "/leaf.sv", other = root + "/other.sv";
+    const QString parentText = "module parent #(parameter int BASE=2)(input logic [7:0] a, output logic [7:0] y);\n"
+        "leaf #(.W(BASE+1)) lo(a[2:0], y[2:0]); leaf #(.W(BASE+3)) hi(a[7:3], y[7:3]); endmodule\n";
+    write(parent,parentText);
+    write(child,"module leaf #(parameter int W=1)(input logic [W-1:0] i, output logic [W-1:0] o); assign o=i; endmodule\n");
+    write(other,"module other(input logic i, output logic o); assign o=i; endmodule\n");
+    project.systemVerilogFiles = {child,parent,other};
+    project.allFiles = project.systemVerilogFiles;
+    SlangManager manager;
+    const auto collect = [&](const QStringList& selection, const QString& text) {
+        SemanticAnalysisRequest request;
+        request.project = project;
+        request.sourceOverrides.insert(parent,text);
+        SemanticInputCapture input(request);
+        return manager.analyzeCapturedWorkspace(input,project.systemVerilogFiles,{root},{},{},{},{},nullptr,{},
+                                                 nullptr,selection);
+    };
+    const auto full = collect({},parentText);
+    const auto scoped = collect({parent},parentText);
+    const auto parentKey = SemanticInputCapture::pathKey(parent), otherKey = SemanticInputCapture::pathKey(other);
+    const auto overrides = [&](const auto& data) {
+        QStringList values;
+        for (const auto& fact : data.effectiveFacts)
+            if (SemanticInputCapture::pathKey(fact.fileName)==parentKey && fact.kind==EffectiveValueFactKind::ParameterOverride)
+                values.append(fact.stableSourceIdentity + "=" + fact.valueText);
+        values.sort();
+        return values;
+    };
+    const auto referenceOverrides = overrides(full);
+    const auto selectedOverrides = overrides(scoped);
+    if (referenceOverrides.size()!=2 || referenceOverrides!=selectedOverrides)
+        qInfo() << "Caller-owned overrides, full and scoped" << referenceOverrides << selectedOverrides;
+    expect("file-scoped collection retains both caller-owned parameter overrides",
+           referenceOverrides.size()==2 && referenceOverrides==selectedOverrides);
+    auto literals = parentText;
+    literals.replace("BASE+1","3").replace("BASE+3","5");
+    expect("literal override anchors match unrestricted compiler output",
+           overrides(collect({},literals))==overrides(collect({parent},literals)));
+    const auto wiring = [&](const auto& data) {
+        QStringList rows;
+        const auto facts = data.relationships.value(parentKey);
+        for (const auto& row : facts.signalDependencies) {
+            const auto& d = row.dependency;
+            if (d.kind==SignalDependencyKind::Port) rows.append(d.fromObject+" "+d.fromBits.key()+" "+d.toObject+" "+d.toBits.key());
+        }
+        return rows;
+    };
+    expect("scoped extraction retains concrete caller wiring and omits independent assignments",
+           full.error.isEmpty() && scoped.error.isEmpty() && wiring(full).size()==4 && wiring(full)==wiring(scoped)
+           && !full.relationships.value(otherKey).assignments.isEmpty() && scoped.relationships.value(otherKey).assignments.isEmpty());
+    write(root+"/width.svh","`define SCOPE_WIDTH 3\n");
+    auto included = parentText;
+    included.replace(".W(BASE+1)",".W(`SCOPE_WIDTH)");
+    const auto fallback = collect({parent},QStringLiteral("`include \"width.svh\"\n")+included);
+    expect("included macro source retains full collection and both instance bindings",
+           fallback.error.isEmpty() && !fallback.relationships.value(otherKey).assignments.isEmpty()
+           && wiring(fallback)==wiring(full));
+}
+void sharedTriviaEvidence(const QString& root) {
+    auto project = single(root, "child");
+    const auto file = project.systemVerilogFiles.first();
+    const auto parent = root + "/parent.sv";
+    const QString source = QStringLiteral("module child(input logic [3:0] a, output logic [3:0] y);\n"
+        "logic [3:0] t;\nalways_comb begin t = a; y = t; end\nendmodule\n");
+    write(file, source);
+    write(parent, "module parent(input logic [7:0] a, output logic [7:0] y);\n"
+                  "child u0(a[3:0], y[3:0]); child u1(a[7:4], y[7:4]); endmodule\n");
+    project.systemVerilogFiles.append(parent);
+    project.allFiles = project.systemVerilogFiles;
+    Harness harness;
+    expect("two differently wired instances publish", harness.run(project));
+    const auto before = SemanticIndex::getInstance()->snapshot();
+    const auto at = source.indexOf("always_comb");
+    auto edited = source;
+    edited.insert(at, QStringLiteral("// moved\n/* 中文 */ "));
+    expect("shared trivia save reuses the elaborated design",
+           harness.run(project, {{file,edited}}, SemanticAnalysisReason::Save,file) && !harness.slang);
+    auto after = SemanticIndex::getInstance()->snapshot();
+    SemanticAnalysisRequest request;
+    request.generation = 100;
+    request.project = project;
+    request.changedFiles = project.systemVerilogFiles;
+    request.impactHint = SemanticChangeImpact::WorkspaceConfig;
+    request.reason = SemanticAnalysisReason::WorkspaceOpen;
+    request.sourceOverrides.insert(file,edited);
+    const auto fresh = IncrementalSemanticAnalysisWorker::analyze(request, {}, {}, {});
+    expect("independent whole-design rebuild completes", bool(fresh.preparedSnapshot));
+    if (!fresh.preparedSnapshot) return;
+    const auto key = [](const SemanticSourceRange& r) {
+        return std::tie(r.fileName,r.line,r.column,r.endLine,r.endColumn,r.position,r.length);
+    };
+    bool equal = true, trails = false, retained = false;
+    QSet<QString> instances;
+    for (const auto& owner : after->relationshipOwnerFiles()) {
+        const auto actual = after->relationshipsOwnedByFile(owner);
+        const auto expected = fresh.preparedSnapshot->relationshipsOwnedByFile(owner);
+        const auto original = before->relationshipsOwnedByFile(owner);
+        equal &= actual.size() == expected.size() && actual.size() == original.size();
+        for (int i = 0; equal && i < actual.size(); ++i) {
+            const auto& a = actual.at(i);
+            const auto& b = expected.at(i);
+            equal = a.fromStableKey == b.fromStableKey && a.toStableKey == b.toStableKey
+                && a.fromAccessPath == b.fromAccessPath && a.toAccessPath == b.toAccessPath
+                && a.evidenceText == b.evidenceText && key(a.evidenceRange) == key(b.evidenceRange)
+                && bool(a.signalDependency) == bool(b.signalDependency);
+            if (!equal || !a.signalDependency) continue;
+            const auto& x = *a.signalDependency;
+            const auto& y = *b.signalDependency;
+            equal = x.processId == y.processId && key(x.boundaryEvidence) == key(y.boundaryEvidence)
+                && x.fromObject == y.fromObject && x.toObject == y.toObject
+                && x.fromBits.key() == y.fromBits.key() && x.toBits.key() == y.toBits.key()
+                && std::equal(x.sourceTrail.cbegin(),x.sourceTrail.cend(),y.sourceTrail.cbegin(),y.sourceTrail.cend(),
+                    [&](const auto& l,const auto& r){return key(l)==key(r);});
+            if (!x.sourceTrail.isEmpty()) trails = true;
+            if (x.boundaryEvidence.line == 4 && original.at(i).signalDependency->boundaryEvidence.line == 3) {
+                instances.insert(x.fromInstance);
+                retained = true;
+            }
+        }
+    }
+    expect("process, range, boundary, trail and bit slices agree with a complete rebuild", equal && trails);
+    expect("both concrete processes move and the original snapshot retains its old anchors",
+           retained && instances.contains("parent.u0") && instances.contains("parent.u1"));
 }
 void roleEvidenceTrivia(const QString& root) {
  auto p=single(root,"role_top");const auto file=p.systemVerilogFiles.first();
@@ -321,11 +516,16 @@ int main(int argc,char**argv){
  QCoreApplication::setApplicationName("ZeroSlack-Semantic-Contract");QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,profile.path());QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,profile.path());qputenv("ZEROSLACK_SESSION_STORAGE_PATH",(profile.path()+"/sessions.ini").toUtf8());
  if(app.arguments().size()==4 && app.arguments().at(1)=="--cache-child") return persistentChild(app.arguments().at(2),app.arguments().at(3));
  concurrentSourceReplacement(temp.path()+"/concurrent");
+ indexFileProgress(temp.path()+"/file-count");
+ scopedSlangOutputs(temp.path()+"/scoped");
+ tracePublication(temp.path()+"/trace-publication");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
+ designPublication(temp.path()+"/design-publication");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  persistentCache(temp.path()+"/persistent");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  retainedInputs(temp.path()+"/retained");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  retainedRemovalGuards(temp.path()+"/retained-removals");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  includesAndAdapters(temp.path()+"/adapters");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  rawDiagnostics(temp.path()+"/raw");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
+ sharedTriviaEvidence(temp.path()+"/shared-trivia");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  roleEvidenceTrivia(temp.path()+"/role-trivia");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  configurationActivation(temp.path()+"/configuration");cancellation(temp.path()+"/cancellation");
  for (const auto& mode : {"cancel", "shutdown", "supersede", "pending-shutdown",

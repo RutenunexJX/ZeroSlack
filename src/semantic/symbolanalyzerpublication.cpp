@@ -175,6 +175,7 @@ void SymbolAnalyzer::clearSemanticIndex()
     cancelSemanticInputCheck();
     ++workspaceEpoch;
     ++workspaceAnalysisGeneration;
+    if (!shutdownStarted) emit workspaceIndexFileProgress(0, 0);
     overlayProject = {};
     auto* index = SemanticIndex::getInstance();
     SemanticPublicationRetirementPayload retirement;

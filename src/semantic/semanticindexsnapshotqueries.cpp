@@ -1,4 +1,5 @@
 #include "semanticindexsnapshot.h"
+#include "semanticrelationshiprows.h"
 
 #include "symboltaxonomy.h"
 #include <zeroslack/documents/editorfileidentity.h>
@@ -218,20 +219,52 @@ QStringList SemanticIndexSnapshot::getScopeSymbolNames(const QString& fileName,
 QList<SemanticRelationship> SemanticIndexSnapshot::relationshipsForStableKey(
     const SymbolStableKey& key, bool outgoing) const
 {
+    return lookupRelationships(key, outgoing, nullptr);
+}
+
+QList<SemanticRelationship> SemanticIndexSnapshot::relationshipsForStableKey(
+    const SymbolStableKey& key, bool outgoing, const SignalFilter& filter) const
+{
+    return lookupRelationships(key, outgoing, &filter);
+}
+
+QList<SemanticRelationship> SemanticIndexSnapshot::lookupRelationships(
+    const SymbolStableKey& key, bool outgoing, const SignalFilter* filter,
+    const QList<SymbolRelationshipEngine::RelationType>& types) const
+{
     QList<SemanticRelationship> result;
     if (!key.isValid())
         return result;
-    const QString text = symbolStableKeyText(key);
+    const int handle = getSymbolRecordByStableKey(key).localHandle;
+    if (handle < 0) return result;
     QStringList owners = m_relationshipOwnersByEndpoint.value(
         normalizedSnapshotQueryFileName(key.fileName)).values();
     owners.sort(Qt::CaseSensitive);
     for (const QString& owner : owners) {
         const auto shard = m_relationshipsByOwner.value(owner);
-        const auto indexes = outgoing ? shard->outgoing.value(text) : shard->incoming.value(text);
-        for (int index : indexes)
-            result.append(shard->records.at(index));
+        const auto indexes = outgoing ? shard->outgoing.value(handle) : shard->incoming.value(handle);
+        for (int index : indexes) {
+            if (!types.isEmpty() && !types.contains(shard->rows->pattern(index).type)) continue;
+            if (filter) {
+                const auto& detail = shard->rows->pattern(index).signalDependency;
+                if (!detail || (filter->kind && detail->kind != *filter->kind)) continue;
+                if (!filter->instance.isEmpty()) {
+                    const auto& instance = shard->rows->instance(index, outgoing && !filter->targetSubtree);
+                    if (instance != filter->instance && !(filter->targetSubtree
+                        && instance.startsWith(filter->instance) && instance.size() > filter->instance.size()
+                        && instance.at(filter->instance.size()) == '.')) continue;
+                }
+            }
+            result.append(shard->rows->at(index));
+        }
     }
     return result;
+}
+
+QList<SemanticRelationship> SemanticIndexSnapshot::relationshipsOfTypes(const SymbolStableKey& key, bool outgoing,
+    const QList<SymbolRelationshipEngine::RelationType>& types) const
+{
+    return lookupRelationships(key,outgoing,nullptr,types);
 }
 
 QList<SemanticDiagnostic> SemanticIndexSnapshot::getDiagnostics(const QString& fileName) const

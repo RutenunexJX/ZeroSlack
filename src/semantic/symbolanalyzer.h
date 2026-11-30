@@ -27,6 +27,7 @@
 #include "relationshipanalysisworker.h"
 
 class WorkspaceManager;
+class WorkspaceSignalTracePreview;
 class SemanticIndexSnapshot;
 class QTimer;
 template <typename T>
@@ -87,6 +88,9 @@ public:
     void startSemanticAnalysisAsync(const SemanticAnalysisRequest& request,
                                     std::function<bool()> externalCancellation = {});
     void checkSemanticInputsAsync(const ProjectSnapshot& project);
+    SemanticSnapshotToken workspaceDesignSnapshot(const ProjectSnapshot& project) const;
+    std::shared_ptr<WorkspaceSignalTracePreview> workspaceTracePreview(const ProjectSnapshot& project) const;
+    void invalidateDesignSource(const QString& fileName);
     std::uint64_t nextCompatibilityRequestGeneration() { return ++compatibilityAnalysisGeneration; }
     void analyzeFile(const QString& filePath);
     void analyzeFileContent(
@@ -143,6 +147,9 @@ public:
     void invalidateCache();
 
 signals:
+    void workspaceDesignChanged();
+    void workspaceSignalTraceChanged();
+    void workspaceIndexFileProgress(int processed, int total);
     void relationshipAnalysisCommitted(const SemanticAnalysisRequest& request,
                                       const WorkspaceRelationshipAnalysisResult& publication);
     void semanticAnalysisCommitted(const SemanticAnalysisRequest& request,
@@ -222,6 +229,11 @@ private:
     // The watcher owns this accepted request until normal result handoff or a
     // cancelling join. A future's result may be absent after cancellation.
     std::optional<SemanticAnalysisRequest> workspaceAnalysisRequest;
+    std::shared_ptr<const SemanticIndexSnapshot> designPreview;
+    std::shared_ptr<WorkspaceSignalTracePreview> tracePreview;
+    bool previewMatchesProject(const ProjectSnapshot& project) const;
+    QSet<QString> changedDesignSources;
+    void clearDesignPreview();
     std::shared_ptr<std::atomic_bool> workspaceAnalysisCancelFlag;
     std::shared_ptr<std::atomic_bool> cacheWriteCancellation;
     WorkspaceWorkerStartGateForTesting workspaceWorkerStartGateForTesting;

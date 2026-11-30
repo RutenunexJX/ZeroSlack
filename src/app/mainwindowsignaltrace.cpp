@@ -6,6 +6,8 @@
 #include "navigationwidget.h"
 #include "editorfileidentity.h"
 #include "semanticindex.h"
+#include "analysisscheduler.h"
+#include "workspacemanager.h"
 #include <QFile>
 #include <QTextBlock>
 
@@ -68,6 +70,12 @@ void MainWindow::updateSignalTraceContext()
 {
     const auto source=activeLiveInsightToolContext(false);
     SignalTraceContext context{source.workspaceId,source.projectId,source.instancePath,SemanticIndex::getInstance()->snapshotToken()};
+    if (analysisScheduler && workspaceManager)
+        context.preview = analysisScheduler->workspaceTracePreview(workspaceManager->projectSnapshot());
+    if (context.preview) {
+        context.token.snapshot.reset();
+        context.previewReady = context.preview->isReady();
+    }
     QSet<QString> opened;
     if(tabManager)for(auto* editor:tabManager->openEditors()){
         const auto document=tabManager->getDocumentForEditor(editor);
@@ -91,7 +99,8 @@ void MainWindow::updateSignalTraceContext()
     }
     const auto selectionKey=source.workspaceId+'\n'+source.projectId+'\n'+source.fileName+'\n'+source.moduleName+'\n'
         +source.instancePath+'\n'+source.signalName+'\n'+QString::number(context.token.revision);
-    if(selectionKey!=traceSelectionKey){
+    // Passive cursor synchronization must not replace an explicit trace request.
+    if(selectionKey!=traceSelectionKey && (!context.preview || context.previewReady)){
         traceSelectionKey=selectionKey;
         const auto resolved=SignalTraceService(context).resolve({},source.signalName,source.fileName,source.moduleName);
         if(resolved.status==SignalTraceStatus::Ready)

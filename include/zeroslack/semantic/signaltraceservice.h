@@ -1,5 +1,6 @@
 #pragma once
 #include <zeroslack/semantic/semanticapi.h>
+#include <zeroslack/semantic/signaltraceselection.h>
 #include <zeroslack/semantic/semanticindex.h>
 #include <zeroslack/semantic/rtlinsightlink.h>
 #include <QJsonObject>
@@ -23,10 +24,30 @@ struct ZEROSLACK_SEMANTIC_API SignalTraceObject {
     static SignalTraceObject fromJson(const QJsonObject& value);
 };
 
+// One early query per cold compilation. Only the requested declaration may
+// use its snapshot; subsequent targets use the complete workspace publication.
+class ZEROSLACK_SEMANTIC_API WorkspaceSignalTracePreview {
+public:
+    SemanticSnapshotToken request(const QString& file, const QString& name);
+    SignalTraceSelection takeRequested();
+    bool publish(const SignalTraceSelection& selection, SemanticSnapshotToken token);
+    void invalidate();
+    bool isReady() const;
+    bool containsSource(const QString& pathKey) const;
+private:
+    mutable QMutex mutex;
+    SignalTraceSelection selected;
+    SemanticSnapshotToken result;
+    bool taken = false;
+    bool valid = true;
+};
+
 struct SignalTraceContext {
     QString workspaceId, projectId, instancePath;
     SemanticSnapshotToken token;
     QHash<QString,QByteArray> currentSourceHashes;
+    std::shared_ptr<WorkspaceSignalTracePreview> preview;
+    bool previewReady = false;
 };
 struct SignalTraceEvidence {
     QString id;
@@ -83,6 +104,7 @@ public:
     SignalTraceEvidence evidence(const SemanticRelationship& edge, const SignalTraceObject& subject,
         SignalTraceRole role, bool definitionOnly = false) const;
 private:
+    std::unique_ptr<SignalTraceService> previewService(const QString& file, const QString& name) const;
     struct SourceInfo {
         QString text;
         QByteArray hash;

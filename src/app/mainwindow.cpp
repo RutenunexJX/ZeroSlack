@@ -1833,9 +1833,13 @@ void MainWindow::setupPanelLayoutController()
         semanticDocks && semanticDocks->activityLogPanelCoordinator()
             ? semanticDocks->activityLogPanelCoordinator()->dock()
             : nullptr);
-    if (semanticDocks && semanticDocks->activityLogPanelCoordinator())
+    if (semanticDocks && semanticDocks->activityLogPanelCoordinator()) {
+        auto* activity = semanticDocks->activityLogPanelCoordinator();
         panelLayoutController->setPanelAction(QStringLiteral("activity"),
-            semanticDocks->activityLogPanelCoordinator()->clearAction());
+            activity->clearAction());
+        connect(analysisScheduler.get(), &AnalysisScheduler::workspaceIndexFileProgress,
+                activity, &ActivityLogPanelCoordinator::setIndexFileProgress);
+    }
     if (semanticDocks && semanticDocks->problemsPanelCoordinator())
         semanticDocks->problemsPanelCoordinator()->setWorkspaceRootProvider([this] {
             return workspaceManager ? workspaceManager->getWorkspacePath() : QString();
@@ -1898,6 +1902,10 @@ void MainWindow::setupPanelLayoutController()
         hotspotDock->setWidget(hotspotPanel);
         registerPanel(QStringLiteral("hotspot"), hotspotDock);
         configureSignalTracePanel(hotspotPanel);
+        connect(analysisScheduler.get(), &AnalysisScheduler::workspaceSignalTraceChanged, this, [this] {
+            traceSelectionKey.clear();
+            updateSignalTraceContext();
+        });
         updateSignalTraceContext();
         hotspotPanel->setMainAreaHandler([this](bool expanded) {
             if (expanded) panelLayoutController->openPanelInMainArea(QStringLiteral("hotspot"));

@@ -1,5 +1,8 @@
 #include "smartrelationshipbuilder.h"
+#include "slangsignalcapture.h"
 #include "semanticindex.h"
+#include "semanticindexsnapshot.h"
+#include <QScopeGuard>
 #include <exception>
 #include <utility>
 
@@ -16,6 +19,41 @@ SmartRelationshipBuilder::SmartRelationshipBuilder(
 }
 // Every semantic worker owns its builder; no borrowed QObject outlives it.
 SmartRelationshipBuilder::~SmartRelationshipBuilder() = default;
+
+void SmartRelationshipBuilder::bindSignalDeclarations(const AnalysisContext& context, SlangSignalBindings& bindings)
+{
+    bindings.handles.reserve(bindings.capture.declarations.size());
+    for (const auto& declaration : bindings.capture.declarations) {
+        if (checkCancellation(context.currentFileName)) break;
+        bindings.handles.append(findValueHandle(declaration, {}, context, declaration.location.startLine));
+    }
+}
+
+void SmartRelationshipBuilder::bindSignalDeclarations(const QString& fileName, const SemanticIndexSnapshot& snapshot,
+                                                     SlangSignalBindings& bindings)
+{
+    if (snapshot.symbolRecordCount(fileName) == 0) return;
+    AnalysisContext context;
+    context.currentFileName = fileName;
+    context.snapshot = &snapshot;
+    bindSignalDeclarations(context, bindings);
+}
+
+QVector<RelationshipToAdd> SmartRelationshipBuilder::computeModuleInstantiations(
+    const QString& file, const SemanticIndexSnapshot& snapshot, const QVector<ModuleInstantiationInfo>& instances)
+{
+    QVector<RelationshipToAdd> rows;
+    const auto records = snapshot.getSymbolRecords(file);
+    if (records.isEmpty() || checkCancellation(file)) return rows;
+    AnalysisContext context;
+    setupAnalysisContextFromRecords(file, records, &snapshot, context);
+    context.relationshipInfo.moduleInstantiations = instances;
+    context.relationshipInfoLoaded = true;
+    collectResults = &rows;
+    const auto clear = qScopeGuard([this] { collectResults = nullptr; });
+    analyzeModuleInstantiations({}, context);
+    return rows;
+}
 
 QVector<RelationshipToAdd> SmartRelationshipBuilder::computeRelationships(
     const QString& fileName,
@@ -40,6 +78,26 @@ QVector<RelationshipToAdd> SmartRelationshipBuilder::computeRelationships(
     const QHash<QString, QString>& defines,
     const RelationshipExtractionInfo* precomputedRelationshipInfo)
 {
+    return computeRelationships(fileName, content, fileSymbolRecords, snapshot,
+                                includeDirs, defines, precomputedRelationshipInfo, nullptr);
+}
+
+QVector<RelationshipToAdd> SmartRelationshipBuilder::computeRelationships(
+    const QString& fileName, const QString& content, const QList<SemanticSymbolRecord>& fileSymbolRecords,
+    const SemanticIndexSnapshot* snapshot, const QStringList& includeDirs,
+    const QHash<QString, QString>& defines, const RelationshipExtractionInfo* precomputedRelationshipInfo,
+    SlangSignalBindings* bindings)
+{
+    return computeRelationships(fileName, content, fileSymbolRecords, snapshot, includeDirs, defines,
+                                precomputedRelationshipInfo, bindings, nullptr);
+}
+
+QVector<RelationshipToAdd> SmartRelationshipBuilder::computeRelationships(
+    const QString& fileName, const QString& content, const QList<SemanticSymbolRecord>& fileSymbolRecords,
+    const SemanticIndexSnapshot* snapshot, const QStringList& includeDirs,
+    const QHash<QString, QString>& defines, const RelationshipExtractionInfo* precomputedRelationshipInfo,
+    SlangSignalBindings* bindings, const QVector<RelationshipToAdd>* preparedInstantiations)
+{
     QVector<RelationshipToAdd> result;
     if (checkCancellation(fileName))
         return result;
@@ -61,13 +119,21 @@ QVector<RelationshipToAdd> SmartRelationshipBuilder::computeRelationships(
 
         collectResults = &result;
 
-        analyzeModuleInstantiations(content, context);
+        if (preparedInstantiations)
+            result = *preparedInstantiations;
+        else
+            analyzeModuleInstantiations(content, context);
         if (checkCancellation(fileName)) { collectResults = nullptr; return result; }
 
         analyzeVariableAssignments(content, context);
         if (checkCancellation(fileName)) { collectResults = nullptr; return result; }
 
-        analyzeSignalDependencies(content, context);
+        if (bindings) {
+            bindings->insertAt = result.size();
+            bindSignalDeclarations(context, *bindings);
+        } else {
+            analyzeSignalDependencies(content, context);
+        }
         if (checkCancellation(fileName)) { collectResults = nullptr; return result; }
 
         analyzeVariableReferences(content, context);

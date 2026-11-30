@@ -9,6 +9,7 @@
 #include <QList>
 #include <QHash>
 #include <functional>
+#include <memory>
 
 /// Result of one module instantiation: instance name, module (definition) name, and source line (1-based).
 struct ModuleInstantiationInfo {
@@ -80,6 +81,25 @@ struct SignalDependencyInfo {
     SemanticSignalDependency dependency;
 };
 
+// Rows captured from a single elaboration. Only a Slang-equivalent, wholly local
+// member may replay these rows with a different concrete instance prefix.
+struct SignalDependencyBatch {
+    QVector<SignalDependencyInfo> rows;
+    QString sourceInstance;
+    QString instance;
+
+    SemanticSignalDependency concrete(const SemanticSignalDependency& source) const {
+        auto fact = source;
+        if (instance == sourceInstance) return fact;
+        const auto prefix = sourceInstance.size();
+        fact.fromInstance = fact.toInstance = instance;
+        fact.fromObject = instance + QStringView(source.fromObject).sliced(prefix);
+        fact.toObject = instance + QStringView(source.toObject).sliced(prefix);
+        if (!source.processId.isEmpty()) fact.processId = instance + QStringView(source.processId).sliced(prefix);
+        return fact;
+    }
+};
+
 /// All relationship facts extracted from one Slang parse.
 struct RelationshipExtractionInfo {
     QVector<ModuleInstantiationInfo> moduleInstantiations;
@@ -88,13 +108,18 @@ struct RelationshipExtractionInfo {
     QVector<ConditionReferenceInfo> conditionReferences;
     QVector<TimingSignalInfo> timingSignals;
     QVector<SignalDependencyInfo> signalDependencies;
+    QVector<SignalDependencyBatch> signalBatches;
 };
 
 class SemanticInputCapture;
+struct SlangSignalCapture;
+struct SlangTracePriority;
+using SlangSignalCaptures = QHash<QString, std::shared_ptr<const SlangSignalCapture>>;
 struct SlangAnalysisOutputs {
     bool symbols = true;
     bool diagnostics = true;
     bool relationships = true;
+    bool shareSignalRows = false;
 };
 struct SlangWorkspaceAnalysis {
     QList<SemanticSymbolRecord> symbols;
@@ -105,6 +130,9 @@ struct SlangWorkspaceAnalysis {
     QString error;
     bool cancelled = false;
 };
+// The two-stage consumer may take ownership of symbols and effective values here.
+using SlangDesignReady = std::function<void(SlangWorkspaceAnalysis&,
+                                            const QVector<ModuleInstantiationInfo>&)>;
 
 /// Manages Slang parsing/elaboration for semantic analysis (e.g. module instantiations, symbol extraction).
 /// Tree-sitter remains used for UI (highlighting, outline); Slang is used here for accuracy.
@@ -119,6 +147,28 @@ public:
         const QStringList& includeDirs, const QHash<QString, QString>& defines,
         const QString& topModule = {}, const std::function<bool()>& cancelled = {},
         SlangAnalysisOutputs outputs = {});
+    SlangWorkspaceAnalysis analyzeCapturedWorkspace(
+        SemanticInputCapture& input, const QStringList& orderedFiles,
+        const QStringList& includeDirs, const QHash<QString, QString>& defines,
+        const QString& topModule, const std::function<bool()>& cancelled,
+        SlangAnalysisOutputs outputs, SlangSignalCaptures* captures);
+    SlangWorkspaceAnalysis analyzeCapturedWorkspace(
+        SemanticInputCapture& input, const QStringList& orderedFiles,
+        const QStringList& includeDirs, const QHash<QString, QString>& defines,
+        const QString& topModule, const std::function<bool()>& cancelled,
+        SlangAnalysisOutputs outputs, SlangSignalCaptures* captures, const SlangDesignReady& designReady);
+    SlangWorkspaceAnalysis analyzeCapturedWorkspace(
+        SemanticInputCapture& input, const QStringList& orderedFiles,
+        const QStringList& includeDirs, const QHash<QString, QString>& defines,
+        const QString& topModule, const std::function<bool()>& cancelled,
+        SlangAnalysisOutputs outputs, SlangSignalCaptures* captures, const SlangDesignReady& designReady,
+        const SlangTracePriority* tracePriority);
+    SlangWorkspaceAnalysis analyzeCapturedWorkspace(
+        SemanticInputCapture& input, const QStringList& orderedFiles,
+        const QStringList& includeDirs, const QHash<QString, QString>& defines,
+        const QString& topModule, const std::function<bool()>& cancelled,
+        SlangAnalysisOutputs outputs, SlangSignalCaptures* captures, const SlangDesignReady& designReady,
+        const SlangTracePriority* tracePriority, const QStringList& outputFiles);
     SlangWorkspaceAnalysis analyzeOverlayWorkspace(
         const QHash<QString, QString>& contents, const QStringList& orderedFiles,
         const QStringList& includeDirs, const QHash<QString, QString>& defines,

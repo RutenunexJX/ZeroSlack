@@ -19,6 +19,7 @@
 #include <functional>
 
 class SymbolAnalyzer;
+class WorkspaceSignalTracePreview;
 class SymbolRelationshipEngine;
 class SmartRelationshipBuilder;
 class DiagnosticsRefreshController;
@@ -59,8 +60,13 @@ public:
     void handleDocumentClosed(const QString& fileName);
     DocumentSemanticStatus semanticStatus(const QString& fileName) const;
     bool isSemanticAnalysisActive() const;
+    SemanticSnapshotToken workspaceDesignSnapshot(const ProjectSnapshot& project) const;
+    std::shared_ptr<WorkspaceSignalTracePreview> workspaceTracePreview(const ProjectSnapshot& project) const;
 
 signals:
+    void workspaceDesignChanged();
+    void workspaceSignalTraceChanged();
+    void workspaceIndexFileProgress(int processed, int total);
     void semanticInputWatchPathsChanged(const QString& root, const QStringList& files, const QStringList& directories);
     void documentRefreshRequested(const QString& fileName);
     void diagnosticsRefreshRequested(const QString& fileName);

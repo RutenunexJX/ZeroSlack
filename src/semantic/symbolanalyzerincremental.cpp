@@ -1,4 +1,5 @@
 #include "symbolanalyzer.h"
+#include <zeroslack/semantic/signaltraceservice.h>
 #include <zeroslack/semantic/semanticworkspacecache.h>
 
 #include "incrementalsemanticanalysisworker.h"
@@ -9,6 +10,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QMetaMethod>
+#include <QPromise>
 #include <utility>
 
 namespace {
@@ -48,6 +51,52 @@ SemanticAnalysisBandReport preparedBandReport(
     }
     return report;
 }
+}
+
+bool SymbolAnalyzer::previewMatchesProject(const ProjectSnapshot& project) const
+{
+    if (shutdownStarted) return false;
+    const SemanticAnalysisRequest* request = nullptr;
+    if (workspaceAnalysisRequest && workspaceAnalysisCancelFlag
+        && !workspaceAnalysisCancelFlag->load(std::memory_order_relaxed))
+        request = &*workspaceAnalysisRequest;
+    else if (pendingWorkspacePublication && isWorkspacePublicationCurrent(*pendingWorkspacePublication))
+        request = &pendingWorkspacePublication->request;
+    return request && request->project.semanticIdentity() == project.semanticIdentity()
+        && SemanticIndex::getInstance()->snapshotRevision() == request->expectedSnapshotRevision;
+}
+
+SemanticSnapshotToken SymbolAnalyzer::workspaceDesignSnapshot(const ProjectSnapshot& project) const
+{
+    if (!designPreview || !previewMatchesProject(project)) return {};
+    return {designPreview, SemanticIndex::getInstance()->snapshotRevision()};
+}
+
+std::shared_ptr<WorkspaceSignalTracePreview> SymbolAnalyzer::workspaceTracePreview(const ProjectSnapshot& project) const
+{
+    return tracePreview && previewMatchesProject(project) ? tracePreview : nullptr;
+}
+
+void SymbolAnalyzer::clearDesignPreview()
+{
+    if (tracePreview) {
+        tracePreview->invalidate();
+        tracePreview.reset();
+        if (!shutdownStarted) emit workspaceSignalTraceChanged();
+    }
+    if (!designPreview) return;
+    designPreview.reset();
+    if (!shutdownStarted) emit workspaceDesignChanged();
+}
+
+void SymbolAnalyzer::invalidateDesignSource(const QString& fileName)
+{
+    if (!designPreview && !tracePreview && (!workspaceAnalysisRequest || workspaceAnalysisRequest->reason != SemanticAnalysisReason::WorkspaceOpen))
+        return;
+    const auto key = SemanticInputCapture::pathKey(fileName);
+    changedDesignSources.insert(key);
+    if ((designPreview && designPreview->fileContentsView().contains(key)) || (tracePreview && tracePreview->containsSource(key)))
+        clearDesignPreview();
 }
 
 void SymbolAnalyzer::checkSemanticInputsAsync(const ProjectSnapshot& project)
@@ -150,6 +199,7 @@ void SymbolAnalyzer::startSemanticAnalysisAsync(
     pendingCompatibilityCancellation = {};
     SemanticAnalysisRequest request = originalRequest;
     const std::uint64_t deliveryGeneration = ++workspaceAnalysisGeneration;
+    changedDesignSources.clear();
     const std::uint64_t epoch = workspaceEpoch;
     const auto cancellation = std::make_shared<std::atomic_bool>(false);
     workspaceAnalysisCancelFlag = cancellation;
@@ -190,6 +240,46 @@ void SymbolAnalyzer::startSemanticAnalysisAsync(
         ? request.triggerFile
         : request.project.workspaceRoot;
 
+    std::function<void(std::shared_ptr<const SemanticIndexSnapshot>)> designReady;
+    WorkspaceSignalTraceCallbacks trace;
+    if (request.project.isOpen() && request.reason == SemanticAnalysisReason::WorkspaceOpen) {
+        auto currentPreview = [this, cancellation, externalCancellation, epoch, deliveryGeneration, basePublication]
+            (const SemanticIndexSnapshot& snapshot) {
+            if (shutdownStarted || epoch != workspaceEpoch || deliveryGeneration != workspaceAnalysisGeneration
+                || workspaceAnalysisCancelFlag != cancellation || cancellation->load(std::memory_order_relaxed)
+                || (externalCancellation && externalCancellation()) || !workspaceAnalysisRequest
+                || workspaceAnalysisRequest->expectedSnapshotRevision != basePublication.revision)
+                return false;
+            const auto current = SemanticIndex::getInstance()->snapshotToken();
+            if (current.snapshot != basePublication.snapshot || current.revision != basePublication.revision) return false;
+            for (const auto& file : std::as_const(changedDesignSources))
+                if (snapshot.fileContentsView().contains(file)) return false;
+            return true;
+        };
+        // The destructor joins the owned worker. Queued calls are removed when its QObject is destroyed.
+        if (isSignalConnected(QMetaMethod::fromSignal(&SymbolAnalyzer::workspaceDesignChanged))) {
+            designReady = [this, currentPreview](std::shared_ptr<const SemanticIndexSnapshot> snapshot) {
+                QMetaObject::invokeMethod(this, [this, currentPreview, snapshot = std::move(snapshot)] {
+                    if (!currentPreview(*snapshot)) return;
+                    designPreview = snapshot;
+                    emit workspaceDesignChanged();
+                }, Qt::QueuedConnection);
+            };
+        }
+        if ((!retained || !retained->input)
+            && isSignalConnected(QMetaMethod::fromSignal(&SymbolAnalyzer::workspaceSignalTraceChanged))) {
+            trace.requests = tracePreview = std::make_shared<WorkspaceSignalTracePreview>();
+            trace.ready = [this, currentPreview, inbox = trace.requests, revision = basePublication.revision]
+                (const SignalTraceSelection& selected, std::shared_ptr<const SemanticIndexSnapshot> snapshot) {
+                QMetaObject::invokeMethod(this, [this, currentPreview, inbox, revision, selected, snapshot = std::move(snapshot)] {
+                    if (tracePreview == inbox && currentPreview(*snapshot) && inbox->publish(selected, {snapshot, revision}))
+                        emit workspaceSignalTraceChanged();
+                }, Qt::QueuedConnection);
+            };
+        }
+    }
+    const bool reportFileCount = request.project.isOpen()
+        && isSignalConnected(QMetaMethod::fromSignal(&SymbolAnalyzer::workspaceIndexFileProgress));
     QFuture<WorkspaceAnalysisResult> future = QtConcurrent::run(
         &semanticAnalysisThreadPool,
         [request,
@@ -200,10 +290,13 @@ void SymbolAnalyzer::startSemanticAnalysisAsync(
          cancellation,
          externalCancellation,
          workerStartGate,
+         designReady,
+         trace,
+         reportFileCount,
          basePublication,
          deliveryGeneration,
          scopeKey,
-         epoch]() {
+         epoch](QPromise<WorkspaceAnalysisResult>& promise) {
             auto cancelled = [&]() {
                 return cancellation->load(std::memory_order_relaxed)
                     || (externalCancellation && externalCancellation());
@@ -214,9 +307,17 @@ void SymbolAnalyzer::startSemanticAnalysisAsync(
                     && (!retained || !retained->input)
                 ? SemanticWorkspaceCache::restore(request,fileAnalysisBands,cancelled)
                 : std::optional<WorkspaceAnalysisResult>{};
+            std::function<void(int, int)> fileProgress;
+            if (reportFileCount) {
+                fileProgress = [&promise](int processed, int total) {
+                    if (processed == 0) promise.setProgressRange(0, total);
+                    promise.setProgressValue(processed);
+                };
+            }
             WorkspaceAnalysisResult result = restored ? std::move(*restored)
                 : IncrementalSemanticAnalysisWorker::analyze(
-                    request, baseSnapshot, graph, cancelled, retained ? retained->input : nullptr, retained);
+                    request, baseSnapshot, graph, cancelled, retained ? retained->input : nullptr,
+                    retained, designReady, trace, fileProgress);
             result.basePublication = basePublication;
             result.deliveryGeneration = deliveryGeneration;
             result.workspaceEpoch = epoch;
@@ -269,12 +370,23 @@ void SymbolAnalyzer::startSemanticAnalysisAsync(
                         {result.preparedSnapshot, 0}, request.generation, request.project.semanticIdentity(), cancelled));
                 result.cancelled |= result.relationshipProjection->cancelled;
             }
-            return result;
+            promise.addResult(std::move(result));
         });
 
     auto* watcher = new QFutureWatcher<WorkspaceAnalysisResult>(this);
     workspaceAnalysisWatcher = watcher;
+    if (reportFileCount) {
+        auto publishCount = [this, watcher, cancellation, externalCancellation, deliveryGeneration, epoch] {
+            if (workspaceAnalysisWatcher == watcher && deliveryGeneration == workspaceAnalysisGeneration
+                && epoch == workspaceEpoch && !shutdownStarted && !cancellation->load(std::memory_order_relaxed)
+                && (!externalCancellation || !externalCancellation()) && watcher->progressMaximum() > 0)
+                emit workspaceIndexFileProgress(watcher->progressValue(), watcher->progressMaximum());
+        };
+        connect(watcher, &QFutureWatcherBase::progressRangeChanged, this, publishCount);
+        connect(watcher, &QFutureWatcherBase::progressValueChanged, this, publishCount);
+    }
     workspaceAnalysisRequest = request;
+    if (trace.requests) emit workspaceSignalTraceChanged();
     connect(watcher,
             &QFutureWatcher<WorkspaceAnalysisResult>::finished,
             this,
@@ -294,6 +406,9 @@ void SymbolAnalyzer::startSemanticAnalysisAsync(
                 if (workspaceAnalysisWatcher == watcher) {
                     workspaceAnalysisWatcher = nullptr;
                     workspaceAnalysisRequest.reset();
+                    if (!shutdownStarted && deliveryGeneration == workspaceAnalysisGeneration
+                        && epoch == workspaceEpoch)
+                        emit workspaceIndexFileProgress(0, 0);
                 }
                 watcher->deleteLater();
                 if (workspaceAnalysisCancelFlag == cancellation)

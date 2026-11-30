@@ -193,6 +193,14 @@ private slots:
         const auto projection=DesignTreeProjection::build(hierarchy,token,project,{top,"top"},{tb,"tb"},{});
         DesignHierarchyModel model;model.setReport(hierarchy,projection);QTRY_VERIFY(!model.applying());QCOMPARE(model.rowCount(),4);
         QCOMPARE(model.report()->nodes.size(),hierarchy.nodes.size());
+        const auto candidates=model.indexForId("section/Candidates");
+        QVERIFY(candidates.isValid());model.fetchMore(candidates);
+        QCOMPARE(model.rowCount(candidates),4);
+        QCOMPARE(model.node(model.index(0,0,candidates)).definitionFile,tb);
+        QSet<QString> candidateFiles;
+        for(int i=0;i<model.rowCount(candidates);++i)
+            candidateFiles.insert(model.node(model.index(i,0,candidates)).definitionFile);
+        QCOMPARE(candidateFiles,(QSet<QString>{tb,unused,dup1,dup2}));
         const auto hasFile=[&](const QString& section,const QString& file){for(const auto& row:projection->nodes)
             if(row.parentId=="section/"+section && row.file==file && row.id.contains("/file/"))return true;return false;};
         QVERIFY(hasFile("Headers",header));QVERIFY(hasFile("Sources/supporting",pkg));QVERIFY(hasFile("Simulation/supporting",pkg));

@@ -1,5 +1,6 @@
 #include "slangsymbolpresentation.h"
 #include "slangsymbolcollectorhelpers.h"
+#include "slangoutputscope.h"
 
 #include <slang/analysis/AnalysisManager.h>
 #include <slang/analysis/ValueDriver.h>
@@ -2327,15 +2328,7 @@ EffectiveValueFact factForRange(
     fact.endPosition = end.position;
     fact.line = start.line;
     fact.status = EffectiveValueStatus::Current;
-    fact.stableSourceIdentity = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8")
-        .arg(fact.fileName)
-        .arg(fact.startPosition)
-        .arg(fact.endPosition)
-        .arg(static_cast<int>(kind))
-        .arg(static_cast<int>(effectiveScopeKind))
-        .arg(qualifiedScopePath)
-        .arg(instancePath)
-        .arg(anchorInstancePath);
+    fact.stableSourceIdentity = fact.sourceIdentityAtAnchor();
     return fact;
 }
 
@@ -2384,6 +2377,11 @@ void appendExpressionFact(
     facts->append(std::move(fact));
 }
 
+struct PresentationCollection {
+    QHash<QString, SemanticSymbolPresentation> byDeclaration;
+    QSet<QString> publishedVariables;
+};
+
 void gatherScopePresentations(
     const Scope& scope,
     const QString& instancePath,
@@ -2391,11 +2389,11 @@ void gatherScopePresentations(
     SemanticEffectiveScopeKind effectiveScopeKind,
     const QString& qualifiedScopePath,
     const slang::SourceManager* sourceManager,
-    QHash<QString, SemanticSymbolPresentation>* presentations,
+    PresentationCollection& collected,
     QList<EffectiveValueFact>* effectiveValueFacts,
     const std::function<bool()>& isCancelled)
 {
-    if (!sourceManager || !presentations
+    if (!sourceManager
         || (!storeAsDefault && instancePath.isEmpty())
         || (isCancelled && isCancelled())) {
         return;
@@ -2410,10 +2408,11 @@ void gatherScopePresentations(
                          const SemanticDeclaredTypeFacts*
                              declaredType,
                          auto&& fillSource,
-                         bool storeElaboratedInfo) {
+                         bool storeElaboratedInfo,
+                         const QString* knownKey = nullptr) {
         if (cancelled())
             return;
-        const QString key = identityKey(sourceManager, symbol);
+        const QString key = knownKey ? *knownKey : identityKey(sourceManager, symbol);
         if (key.isEmpty())
             return;
         const EffectiveScopeDescriptor effectiveScope =
@@ -2421,7 +2420,7 @@ void gatherScopePresentations(
                                     scope,
                                     effectiveScopeKind,
                                     qualifiedScopePath);
-        SemanticSymbolPresentation& presentation = (*presentations)[key];
+        SemanticSymbolPresentation& presentation = collected.byDeclaration[key];
         const auto isStaticScope = [](SemanticEffectiveScopeKind kind) {
             return kind == SemanticEffectiveScopeKind::Package
                 || kind == SemanticEffectiveScopeKind::CompilationUnit;
@@ -2630,6 +2629,13 @@ void gatherScopePresentations(
             const Type& canonical = variable.getType().getCanonicalType();
             if (canonical.kind == SymbolKind::EnumType)
                 storeEnumType(canonical.as<EnumType>());
+            const QString key = identityKey(sourceManager, variable);
+            if (!collected.publishedVariables.contains(key)) {
+                // Port backing variables have no separate published declaration.
+                // Initializer expressions can still contribute effective values.
+                nestedVisitor.visitDefault(variable);
+                return;
+            }
             const SemanticDeclaredTypeFacts typeFacts =
                 declaredTypeFacts(
                     variable,
@@ -2648,12 +2654,17 @@ void gatherScopePresentations(
                           const auto* scope = variable.getParentScope();
                           presentation->directModuleVariable = scope && scope->asSymbol().kind == SymbolKind::InstanceBody;
                       },
-                      true);
+                      true, &key);
             nestedVisitor.visitDefault(variable);
         },
         [&](auto& nestedVisitor, const NetSymbol& net) {
             if (cancelled())
                 return;
+            const QString key = identityKey(sourceManager, net);
+            if (!collected.publishedVariables.contains(key)) {
+                nestedVisitor.visitDefault(net);
+                return;
+            }
             const SemanticDeclaredTypeFacts typeFacts =
                 declaredTypeFacts(
                     net,
@@ -2668,7 +2679,7 @@ void gatherScopePresentations(
                       netInfo,
                       &typeFacts,
                       [](SemanticSymbolPresentation*) {},
-                      true);
+                      true, &key);
             nestedVisitor.visitDefault(net);
         },
         [&](auto& nestedVisitor, const PortSymbol& port) {
@@ -2827,14 +2838,20 @@ void gatherScopePresentations(
 void gatherInstanceTree(
     const InstanceSymbol& root,
     const slang::SourceManager* sourceManager,
-    QHash<QString, SemanticSymbolPresentation>* presentations,
+    PresentationCollection& collected,
     QList<EffectiveValueFact>* effectiveValueFacts,
-    const std::function<bool()>& isCancelled)
+    const std::function<bool()>& isCancelled, const SlangOutputScope* outputScope)
 {
     auto visitor = makeVisitor(
         [&](auto& nestedVisitor, const InstanceSymbol& instance) {
             if (isCancelled && isCancelled())
                 return;
+            // A parameter override can be evaluated in the child but written in the parent.
+            if (outputScope && !outputScope->includes(instance.getDefinition().location)
+                && !outputScope->includes(instance.location)) {
+                nestedVisitor.visitDefault(instance);
+                return;
+            }
             const QString path = QString::fromStdString(
                 instance.getHierarchicalPath());
             const QString lexicalPath = QString::fromStdString(
@@ -2845,7 +2862,7 @@ void gatherInstanceTree(
                                      SemanticEffectiveScopeKind::Instance,
                                      lexicalPath,
                                      sourceManager,
-                                     presentations,
+                                     collected,
                                      effectiveValueFacts,
                                      isCancelled);
             if (isCancelled && isCancelled())
@@ -2860,7 +2877,7 @@ void gatherStaticScope(
     SemanticEffectiveScopeKind effectiveScopeKind,
     const QString& qualifiedScopePath,
     const slang::SourceManager* sourceManager,
-    QHash<QString, SemanticSymbolPresentation>* presentations,
+    PresentationCollection& collected,
     QList<EffectiveValueFact>* effectiveValueFacts,
     const std::function<bool()>& isCancelled)
 {
@@ -2870,17 +2887,59 @@ void gatherStaticScope(
                              effectiveScopeKind,
                              qualifiedScopePath,
                              sourceManager,
-                             presentations,
+                             collected,
                              effectiveValueFacts,
                              isCancelled);
 }
+}
+
+bool slang_symbols::populateDirectTraceTarget(Compilation& compilation, SemanticSymbolRecord& record,
+                                             const std::function<bool()>& cancelled)
+{
+    const auto kind = identityKind(record);
+    if ((kind != QLatin1Char('v') && kind != QLatin1Char('o')) || record.owner.name.isEmpty()) return false;
+    const auto* source = compilation.getSourceManager();
+    const auto key = identityKey(record);
+    if (!source || key.isEmpty()) return false;
+    const auto owner = record.owner.name.toStdString();
+    const auto name = record.name.toStdString();
+    bool complete = true, found = false;
+    // Direct ports, variables and nets have one named member in each elaborated
+    // module body. Trace resolution reads their actual paths and fixed bit widths.
+    auto visitor = makeVisitor(
+        [&](auto& v, const GenerateBlockSymbol& block) { if (!block.isUninstantiated) v.visitDefault(block); },
+        [&](auto& v, const InstanceSymbol& instance) {
+            if (!complete || (cancelled && cancelled())) return;
+            if (instance.getDefinition().name == owner) {
+                const Symbol* symbol = kind == QLatin1Char('o') ? instance.body.findPort(name) : instance.body.find(name);
+                const Type* type = nullptr;
+                if (symbol && symbol->getParentScope() == &instance.body && identityKey(source,*symbol) == key) {
+                    if (const auto* port = symbol->as_if<PortSymbol>()) {
+                        if (port->internalSymbol && port->internalSymbol->name == symbol->name) type = &port->getType();
+                    } else if (symbol->kind == SymbolKind::Variable || symbol->kind == SymbolKind::Net) {
+                        type = &symbol->as<ValueSymbol>().getType();
+                    }
+                }
+                if (!type || !type->isIntegral() || !type->isFixedSize()) { complete = false; return; }
+                SemanticElaboratedSymbolInfo info;
+                info.fixedSize = true;
+                info.bitWidth = type->getBitstreamWidth();
+                record.presentation.instanceInfoByPath.insert(QString::fromStdString(instance.getHierarchicalPath()),info);
+                record.presentation.objectInfoByPath.insert(QString::fromStdString(symbol->getHierarchicalPath()),info);
+                found = true;
+            }
+            v.visitDefault(instance);
+        });
+    for (const auto* top : compilation.getRoot().topInstances)
+        if (top && complete) top->visit(visitor);
+    return complete && found && (!cancelled || !cancelled());
 }
 
 void slang_symbols::populateSymbolPresentations(
     Compilation& compilation,
     QList<SemanticSymbolRecord>& records,
     QList<EffectiveValueFact>* effectiveValueFacts,
-    const std::function<bool()>& isCancelled)
+    const std::function<bool()>& isCancelled, const SlangOutputScope* outputScope)
 {
     auto cancelled = [&]() {
         return isCancelled && isCancelled();
@@ -2900,7 +2959,11 @@ void slang_symbols::populateSymbolPresentations(
 
     // Build the entire publication off to the side. A cancelled or throwing
     // Slang traversal must not expose a mixture of old and partial values.
-    QHash<QString, SemanticSymbolPresentation> presentations;
+    PresentationCollection collected;
+    for (const auto& record : std::as_const(records)) {
+        if (identityKind(record) == QLatin1Char('v'))
+            collected.publishedVariables.insert(identityKey(record));
+    }
     const QHash<QString, SemanticSymbolPresentation>
         portSourcePresentations = collectPortSourcePresentations(
             compilation, sourceManager, isCancelled);
@@ -2917,9 +2980,9 @@ void slang_symbols::populateSymbolPresentations(
             continue;
         gatherInstanceTree(*top,
                            sourceManager,
-                           &presentations,
+                           collected,
                            facts,
-                           isCancelled);
+                           isCancelled, outputScope);
     }
 
     // Package and compilation-unit constants live outside the elaborated
@@ -2935,7 +2998,7 @@ void slang_symbols::populateSymbolPresentations(
                           QString::fromStdString(
                               std::string(package->name)),
                           sourceManager,
-                          &presentations,
+                          collected,
                           facts,
                           isCancelled);
     }
@@ -2948,7 +3011,7 @@ void slang_symbols::populateSymbolPresentations(
                           SemanticEffectiveScopeKind::CompilationUnit,
                           QStringLiteral("$unit"),
                           sourceManager,
-                          &presentations,
+                          collected,
                           facts,
                           isCancelled);
     }
@@ -2967,7 +3030,7 @@ void slang_symbols::populateSymbolPresentations(
     for (const DefinitionSymbol* definition : std::as_const(definitions)) {
         if (cancelled())
             return;
-        if (!definition || !definitionHasDefaults(*definition))
+        if (!definition || (outputScope && !outputScope->includes(definition->location)) || !definitionHasDefaults(*definition))
             continue;
         InstanceSymbol& defaultInstance =
             InstanceSymbol::createDefault(compilation, *definition);
@@ -2987,7 +3050,7 @@ void slang_symbols::populateSymbolPresentations(
                                  QString::fromStdString(
                                      std::string(definition->name)),
                                  sourceManager,
-                                 &presentations,
+                                 collected,
                                  facts,
                                  isCancelled);
     }
@@ -3014,8 +3077,8 @@ void slang_symbols::populateSymbolPresentations(
         if (kind == QLatin1Char('?'))
             continue;
         const QString key = identityKey(record);
-        const auto it = presentations.constFind(key);
-        if (it != presentations.constEnd())
+        const auto it = collected.byDeclaration.constFind(key);
+        if (it != collected.byDeclaration.constEnd())
             record.presentation = it.value();
 
         if (kind == QLatin1Char('o')) {
@@ -3230,12 +3293,16 @@ void gatherInstanceDriverSummaries(
     const slang::analysis::AnalysisManager& analysis,
     bool absenceIsProven,
     QHash<QString, SemanticSymbolPresentation>* presentations,
-    const std::function<bool()>& isCancelled)
+    const std::function<bool()>& isCancelled, const SlangOutputScope* outputScope)
 {
     auto visitor = makeVisitor(
         [&](auto& nestedVisitor, const InstanceSymbol& instance) {
             if (isCancelled && isCancelled())
                 return;
+            if (outputScope && !outputScope->includes(instance.getDefinition().location)) {
+                nestedVisitor.visitDefault(instance);
+                return;
+            }
             const QString path = QString::fromStdString(
                 instance.getHierarchicalPath());
             gatherScopeDriverSummaries(instance.body,
@@ -3257,7 +3324,7 @@ void gatherInstanceDriverSummaries(
 void slang_symbols::populateSymbolDriverSummaries(
     Compilation& compilation,
     QList<SemanticSymbolRecord>& records,
-    const std::function<bool()>& isCancelled)
+    const std::function<bool()>& isCancelled, const SlangOutputScope* outputScope)
 {
     auto cancelled = [&]() {
         return isCancelled && isCancelled();
@@ -3318,7 +3385,7 @@ void slang_symbols::populateSymbolDriverSummaries(
                 analysis,
                 absenceIsProven,
                 &presentations,
-                isCancelled);
+                isCancelled, outputScope);
         }
     } catch (const std::exception&) {
         // Preserve Unknown. A failed Slang analysis must never be published
