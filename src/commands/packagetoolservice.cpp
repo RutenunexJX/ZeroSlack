@@ -226,34 +226,34 @@ void collectWildcardPackageImports(TSNode node,
     }
 }
 
-void collectQuotedIncludePaths(TSNode node,
-                               const QString& text,
-                               QSet<QString>* includePaths)
+QString normalizedIncludePath(QString includePath)
 {
-    if (!includePaths || ts_node_is_null(node))
-        return;
+    includePath =
+        QDir::cleanPath(QDir::fromNativeSeparators(includePath.trimmed()));
+#ifdef Q_OS_WIN
+    return includePath.toCaseFolded();
+#else
+    return includePath;
+#endif
+}
 
+void collectMatchingIncludes(TSNode node, const QString& text,
+                            const QString& includeKey, QList<int>& matches)
+{
+    if (ts_node_is_null(node))
+        return;
     if (inlineNodeTypeIs(node, "include_compiler_directive")) {
-        const TSNode quoted =
-            firstDirectNamedChildOfType(node, "quoted_string");
-        const QString quotedText = inlineNodeText(text, quoted);
-        if (quotedText.size() >= 2
-            && quotedText.startsWith(QLatin1Char('"'))
-            && quotedText.endsWith(QLatin1Char('"'))) {
-            includePaths->insert(
-                QDir::cleanPath(
-                    QDir::fromNativeSeparators(
-                        quotedText.mid(1, quotedText.size() - 2))));
+        const TSNode quoted = firstDirectNamedChildOfType(node, "quoted_string");
+        const QString value = inlineNodeText(text, quoted);
+        if (value.size() >= 2 && value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"'))
+            && normalizedIncludePath(value.mid(1, value.size() - 2)) == includeKey) {
+            matches.append(inlineNodeStartChar(node));
         }
         return;
     }
-
-    const uint32_t childCount = ts_node_named_child_count(node);
-    for (uint32_t index = 0; index < childCount; ++index) {
-        collectQuotedIncludePaths(ts_node_named_child(node, index),
-                                  text,
-                                  includePaths);
-    }
+    const uint32_t count = ts_node_named_child_count(node);
+    for (uint32_t index = 0; index < count; ++index)
+        collectMatchingIncludes(ts_node_named_child(node, index), text, includeKey, matches);
 }
 
 bool inlineRangeIsEditable(const TSDocument& document,
@@ -291,17 +291,6 @@ QString packageImportReplacementText(const QString& packageName)
 QString normalizedPathIdentity(const QString& fileName)
 {
     return EditorFileIdentity::lookupKey(fileName);
-}
-
-QString normalizedIncludePath(QString includePath)
-{
-    includePath =
-        QDir::cleanPath(QDir::fromNativeSeparators(includePath.trimmed()));
-#ifdef Q_OS_WIN
-    return includePath.toCaseFolded();
-#else
-    return includePath;
-#endif
 }
 
 bool relativePathStaysInsideRoot(const QString& relativePath)
@@ -539,17 +528,19 @@ StructuredInlineInsertionPlan PackageToolService::headerIncludePlan(
         return plan;
     }
 
-    QSet<QString> existingIncludePaths;
-    collectQuotedIncludePaths(originalDocument.rootNode(),
-                              documentText,
-                              &existingIncludePaths);
-    const QString includeKey = normalizedIncludePath(cleanIncludePath);
-    for (const QString& existingPath : std::as_const(existingIncludePaths)) {
-        if (normalizedIncludePath(existingPath) == includeKey) {
-            plan.status = StructuredInlineInsertionStatus::Duplicate;
-            plan.failureMessage =
-                QStringLiteral("Header is already included.");
-            return plan;
+    QList<int> existingIncludes;
+    collectMatchingIncludes(originalDocument.rootNode(), documentText,
+                            normalizedIncludePath(cleanIncludePath), existingIncludes);
+    if (!existingIncludes.isEmpty()) {
+        const auto excluded = originalDocument.exclusiveConditionalBranchRanges(replacementStart);
+        for (int position : std::as_const(existingIncludes)) {
+            const bool mutuallyExclusive = std::any_of(excluded.cbegin(), excluded.cend(),
+                [position](const auto& range) { return range.first <= position && position < range.second; });
+            if (!mutuallyExclusive) {
+                plan.status = StructuredInlineInsertionStatus::Duplicate;
+                plan.failureMessage = QStringLiteral("Header is already included.");
+                return plan;
+            }
         }
     }
 

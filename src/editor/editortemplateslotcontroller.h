@@ -8,6 +8,7 @@
 #include <QString>
 #include <QtGlobal>
 
+struct DocumentChange;
 class EditorModeController;
 class AnnotationLayer;
 class MyCodeEditor;
@@ -31,6 +32,7 @@ public:
                bool updatePresentation = true);
 
     bool active() const;
+    bool activeGroupHasMirrors() const;
     int activeIndex() const;
     int slotCount() const;
     bool blinkOn() const;
@@ -39,9 +41,7 @@ public:
     bool handleKeyPress(MyCodeEditor* editor,
                         QKeyEvent* event);
     void handleContentsChange(MyCodeEditor* editor,
-                              int position,
-                              int charsRemoved,
-                              int charsAdded,
+                              const DocumentChange& change,
                               bool updatePresentation = true);
     void handleCursorChanged(MyCodeEditor* editor);
 
@@ -76,7 +76,7 @@ private:
     quint64 presentationGeneration = 0;
 
     int physicalIndexForCursor(MyCodeEditor* editor) const;
-    int physicalIndexForChange(int position, int removedLength) const;
+    int physicalIndexForChange(const DocumentChange& change, int& prefix, int& suffix) const;
     bool cursorInsideActiveRange(
         MyCodeEditor* editor) const;
     int groupCount() const;

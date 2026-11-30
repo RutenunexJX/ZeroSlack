@@ -1783,11 +1783,7 @@ void MyCodeEditorState::handleDocumentContentsChange(
         return;
 
     templateSlots.markPresentationPending();
-    handleTemplateSlotContentsChange(editor,
-                                     change.position,
-                                     change.removedLength,
-                                     change.insertedText.size(),
-                                     false);
+    handleTemplateSlotContentsChange(editor, change, false);
     remapGhostAnnotations(editor, change);
     finishDocumentChangePhase(
         hotPathMetrics.documentChangePresentationNanoseconds);

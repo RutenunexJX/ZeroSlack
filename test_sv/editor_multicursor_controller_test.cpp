@@ -528,6 +528,29 @@ int main(int argc, char* argv[])
         MyCodeEditor editor;
         EditorModeController modes;
         EditorMultiCursorController controller;
+        editor.setPlainText(QStringLiteral("    abc"));
+        controller.bind(&modes, &editor);
+        controller.setCarets({point(6), selection(4, 1), point(0)}, 0);
+        expect("unowned caret edges and a reversed selection map through one deletion",
+               controller.unindent(2) && editor.toPlainText() == QStringLiteral("  abc"));
+        const auto shifted = controller.snapshot();
+        expect("mapping preserves reverse selection direction, primary and caret order",
+               shifted.carets.size() == 3 && shifted.primaryIndex == 2
+                   && shifted.carets.at(0).position == 0 && shifted.carets.at(1).anchor == 2
+                   && shifted.carets.at(1).position == 0 && shifted.carets.at(2).position == 4);
+
+        editor.setPlainText(QStringLiteral("a)"));
+        controller.setCarets({point(1), selection(1, 2)}, 0);
+        expect("a skipped closer follows the replacement sharing its starting boundary",
+               controller.insertTextStructurally(QStringLiteral(")"), nullptr)
+                   && controller.snapshot().carets.size() == 1
+                   && controller.snapshot().carets.front().position == 2);
+    }
+
+    {
+        MyCodeEditor editor;
+        EditorModeController modes;
+        EditorMultiCursorController controller;
         editor.setPlainText(QStringLiteral("aa bb"));
         controller.bind(&modes, &editor);
         controller.setCarets({point(1), point(4)});

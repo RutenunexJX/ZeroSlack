@@ -11,6 +11,7 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QInputMethodEvent>
 #include <QKeyEvent>
 #include <QPlainTextEdit>
 #include <QPoint>
@@ -295,6 +296,74 @@ int main(int argc, char* argv[])
                editor.templateSlotModeSlotCount() == 2
                    && visuals.size() == 1
                    && visuals.constFirst().start == 1);
+    }
+
+    {
+        MyCodeEditor editor;
+        const CodeTemplateSlot first{QStringLiteral("first"), 1, 0, 1, true};
+        const CodeTemplateSlot second{QStringLiteral("second"), 1, 0, 2, true};
+        expect("ordinary insertion starts two adjacent empty placeholders",
+               editor.insertCompletionText(QStringLiteral("xy"), 0, 0, {first, second}));
+        sendKey(editor, Qt::Key_Tab);
+        editor.insertPlainText(QStringLiteral("B"));
+        sendKey(editor, Qt::Key_Backtab, Qt::ShiftModifier);
+        expect("reverse navigation keeps the first empty placeholder before the second",
+               editor.textCursor().position() == 1 && !editor.textCursor().hasSelection());
+        editor.insertPlainText(QStringLiteral("A"));
+        expect("reverse entry preserves physical placeholder order", editor.toPlainText() == QStringLiteral("xABy"));
+        sendKey(editor, Qt::Key_Tab);
+        expect("filled adjacent placeholders still navigate independently",
+               editor.textCursor().selectedText() == QStringLiteral("B"));
+        sendKey(editor, Qt::Key_Z, Qt::ControlModifier);
+        expect("undo reverts the last independent placeholder", editor.toPlainText() == QStringLiteral("xBy"));
+    }
+
+    {
+        MyCodeEditor editor;
+        editor.setPlainText(QStringLiteral("xy"));
+        const CodeTemplateSlot linked{QStringLiteral("linked"), 1, 0, 1, true};
+        const CodeTemplateSlot middle{QStringLiteral("middle"), 1, 0, 2, true};
+        editor.startTemplateSlotMode(0, 2, {linked, middle, linked});
+        sendKey(editor, Qt::Key_Tab);
+        editor.insertPlainText(QStringLiteral("B"));
+        sendKey(editor, Qt::Key_Backtab, Qt::ShiftModifier);
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("A"));
+        QCoreApplication::sendEvent(&editor, &key);
+        expect("coincident mirrors retain both sides of an independent placeholder",
+               editor.toPlainText() == QStringLiteral("xABAy"));
+        sendKey(editor, Qt::Key_Z, Qt::ControlModifier);
+        expect("one undo removes both coincident mirrors", editor.toPlainText() == QStringLiteral("xBy"));
+        editor.redo();
+        expect("one redo restores both coincident mirrors", editor.toPlainText() == QStringLiteral("xABAy"));
+    }
+
+    {
+        MyCodeEditor editor;
+        editor.setPlainText(QStringLiteral("xy"));
+        const CodeTemplateSlot link{QStringLiteral("linked"), 1, 0, 1, true};
+        editor.startTemplateSlotMode(0, 2, {link, link});
+        editor.insertPlainText(QStringLiteral("A"));
+        expect("ordinary insertion fills both linked empty placeholders", editor.toPlainText() == QStringLiteral("xAAy"));
+        sendKey(editor, Qt::Key_Z, Qt::ControlModifier);
+        expect("ordinary linked insertion is one undo unit", editor.toPlainText() == QStringLiteral("xy"));
+    }
+
+    {
+        MyCodeEditor editor;
+        editor.setPlainText(QStringLiteral("xy"));
+        const CodeTemplateSlot linked{QStringLiteral("linked"), 1, 0, 1, true};
+        const CodeTemplateSlot middle{QStringLiteral("middle"), 1, 0, 2, true};
+        editor.startTemplateSlotMode(0, 2, {linked, middle, linked});
+        sendKey(editor, Qt::Key_Tab);
+        editor.insertPlainText(QStringLiteral("B"));
+        sendKey(editor, Qt::Key_Backtab, Qt::ShiftModifier);
+        QInputMethodEvent input;
+        input.setCommitString(QStringLiteral("\u5b57"));
+        QCoreApplication::sendEvent(&editor, &input);
+        expect("an input method's paragraph update changes only the active placeholders",
+               editor.toPlainText() == QStringLiteral("x\u5b57B\u5b57y"));
+        sendKey(editor, Qt::Key_Z, Qt::ControlModifier);
+        expect("one undo removes the mirrored input method commit", editor.toPlainText() == QStringLiteral("xBy"));
     }
 
     {

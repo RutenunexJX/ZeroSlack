@@ -222,6 +222,42 @@ int main(int argc, char* argv[])
                duplicateHeaderStart + 2,
                QStringLiteral("rtl\\defs.svh")).duplicate());
 
+    const auto conditionalPlan = [](const QString& source) {
+        const int end = source.indexOf(QStringLiteral(";h")) + 2;
+        const int lineStart = source.lastIndexOf(QLatin1Char('\n'), end - 1) + 1;
+        const auto match = InlineCommandMode::matchAbbreviationBeforeCursor(source.mid(lineStart, end - lineStart));
+        if (!match.matched || match.intent != InlineCommandIntent::HeaderInclude)
+            return StructuredInlineInsertionPlan{};
+        return PackageToolService::headerIncludePlan(source, lineStart + match.prefixPosition,
+                                                     lineStart + match.endPosition, QStringLiteral("defs.svh"));
+    };
+    const QString include = QStringLiteral("`include \"defs.svh\"\n");
+    const QString firstArm = QStringLiteral("`ifdef A\n") + include;
+    const QString lastArm = QStringLiteral("`else\n;h\n`endif\n");
+    const auto alternative = firstArm + QStringLiteral("`elsif B\n") + include + lastArm;
+    const auto planInElse = conditionalPlan(alternative);
+    expect(";h inserts an include repeated only in other ifdef and elsif arms",
+           planInElse.ok() && appliedText(alternative, planInElse).count(include.trimmed()) == 3);
+    expect(";h accepts an earlier arm when the matching include follows in a later arm",
+           conditionalPlan(QStringLiteral("`ifndef A\n;h\n`elsif B\n") + include + "`endif\n").ok());
+    expect(";h rejects an include in the same arm",
+           conditionalPlan(firstArm + ";h\n`endif\n").duplicate());
+    expect(";h rejects a compatible outer include before or after the conditional",
+           conditionalPlan(include + alternative).duplicate() && conditionalPlan(alternative + include).duplicate());
+    expect(";h accepts nested locations separated by an outer alternative",
+           conditionalPlan(QStringLiteral("`ifdef A\n`ifdef B\n") + include
+               + "`endif\n`else\n`ifdef C\n;h\n`endif\n`endif\n").ok());
+    expect(";h rejects both ancestor and descendant duplicates",
+           conditionalPlan(firstArm + "`ifdef B\n;h\n`endif\n`endif\n").duplicate()
+               && conditionalPlan(QStringLiteral("`ifdef A\n;h\n`ifdef B\n") + include + "`endif\n`endif\n").duplicate());
+    expect(";h rejects a match in a separate conditional group",
+           conditionalPlan(firstArm + "`endif\n`ifndef A\n;h\n`endif\n").duplicate());
+    expect(";h keeps unbalanced and invalid conditional groups conservative",
+           conditionalPlan(firstArm + "`else\n;h\n").duplicate()
+               && conditionalPlan(firstArm + "`else\n`else\n;h\n`endif\n").duplicate());
+    expect(";h ignores conditional spellings in comments",
+           conditionalPlan(firstArm + "// `else\n;h\n`endif\n").duplicate());
+
     const QString commentHeaderSource =
         QStringLiteral("// ;h\n");
     const int commentHeaderStart =

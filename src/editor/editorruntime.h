@@ -339,9 +339,7 @@ struct MyCodeEditorState
     void clearPendingColumnAnchor();
     void handleVirtualCursorChanged(MyCodeEditor* editor);
     void handleTemplateSlotContentsChange(MyCodeEditor* editor,
-                                          int position,
-                                          int charsRemoved,
-                                          int charsAdded,
+                                          const DocumentChange& change,
                                           bool updatePresentation = true);
     void handleTemplateSlotCursorChanged(MyCodeEditor* editor);
     EditorSemanticContext semanticContextForPosition(

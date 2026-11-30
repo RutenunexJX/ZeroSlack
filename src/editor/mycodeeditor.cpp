@@ -30,6 +30,7 @@
 #include <QPaintEvent>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -42,6 +43,19 @@
 #include <utility>
 
 namespace {
+auto linkedTemplateInputBlock(MyCodeEditor* editor, bool enabled)
+{
+    QTextCursor cursor;
+    if (enabled) {
+        cursor = editor->textCursor();
+        cursor.beginEditBlock();
+    }
+    return qScopeGuard([cursor]() mutable {
+        if (!cursor.isNull())
+            cursor.endEditBlock();
+    });
+}
+
 void lifecycleTrace(const char* marker)
 {
     if (!qEnvironmentVariableIsSet(
@@ -407,6 +421,7 @@ void MyCodeEditor::setPlainText(const QString& text)
 void MyCodeEditor::insertPlainText(const QString& text)
 {
     auto edit = beginSynchronousEditTransaction();
+    const auto linked = linkedTemplateInputBlock(this, state->templateSlots.activeGroupHasMirrors());
     QPlainTextEdit::insertPlainText(text);
 }
 
@@ -1911,6 +1926,9 @@ void MyCodeEditor::keyPressEvent(QKeyEvent *event)
 {
     lifecycleTrace("key.enter");
     auto edit = beginSynchronousEditTransaction();
+    const auto linked = linkedTemplateInputBlock(this,
+        !event->matches(QKeySequence::Undo) && !event->matches(QKeySequence::Redo)
+            && state->templateSlots.activeGroupHasMirrors());
     lifecycleTrace("key.transaction");
     lifecycleTrace("key.before-dispatch");
     if (state->handleKeyPress(this, event)) {
@@ -2024,6 +2042,9 @@ void MyCodeEditor::keyPressEvent(QKeyEvent *event)
 void MyCodeEditor::inputMethodEvent(QInputMethodEvent* event)
 {
     auto edit = beginSynchronousEditTransaction();
+    const auto linked = linkedTemplateInputBlock(this,
+        (!event->commitString().isEmpty() || event->replacementLength() != 0)
+            && state->templateSlots.activeGroupHasMirrors());
     state->projection.ensure(this, state->folding.collapsedLineRanges());
     const int previousProjectedScroll = state->projection.active()
         ? verticalScrollBar()->value() : -1;

@@ -664,17 +664,10 @@ bool MyCodeEditorState::handleTemplateSlotKeyPress(
 
 void MyCodeEditorState::handleTemplateSlotContentsChange(
     MyCodeEditor* editor,
-    int position,
-    int charsRemoved,
-    int charsAdded,
+    const DocumentChange& change,
     bool updatePresentation)
 {
-    templateSlots.handleContentsChange(
-        editor,
-        position,
-        charsRemoved,
-        charsAdded,
-        updatePresentation);
+    templateSlots.handleContentsChange(editor, change, updatePresentation);
 }
 
 void MyCodeEditorState::handleTemplateSlotCursorChanged(
