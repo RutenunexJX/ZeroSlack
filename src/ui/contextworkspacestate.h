@@ -138,22 +138,26 @@ struct ContextWorkspaceState {
 
     void removeRetiredProviders()
     {
-        // Drop retired Hub records before restoration, including inactive documents.
-        const QString retiredId = QStringLiteral("workspaceHub");
-        const QString keyPrefix = retiredId + QLatin1Char(':');
-        const auto retiredResource = [&retiredId](const QVariantMap& resource) {
-            return resource.value(QStringLiteral("providerId")).toString().trimmed() == retiredId;
+        const auto retiredProvider = [](const QString& id) {
+            return id == QStringLiteral("workspaceHub") || id == QStringLiteral("xips");
+        };
+        const auto retiredKey = [&retiredProvider](const QString& key) {
+            return retiredProvider(key.section(QLatin1Char(':'), 0, 0));
+        };
+        const auto retiredResource = [&retiredProvider](const QVariantMap& resource) {
+            return retiredProvider(resource.value(QStringLiteral("providerId")).toString().trimmed());
         };
         const auto retiredFloating = [&retiredResource](const FloatingInstance& instance) {
             return retiredResource(instance.resource);
         };
-        providerStates.remove(retiredId);
+        providerStates.remove(QStringLiteral("workspaceHub"));
+        providerStates.remove(QStringLiteral("xips"));
         pinnedResources.removeIf(retiredResource);
         floatingInstances.removeIf(retiredFloating);
-        dockSections.removeIf([&keyPrefix](const DockSection& section) {
-            return section.resourceKey.startsWith(keyPrefix);
+        dockSections.removeIf([&retiredKey](const DockSection& section) {
+            return retiredKey(section.resourceKey);
         });
-        if (activePinnedResourceKey.startsWith(keyPrefix))
+        if (retiredKey(activePinnedResourceKey))
             activePinnedResourceKey.clear();
         for (auto it = documentFloatingLayouts.begin(); it != documentFloatingLayouts.end();) {
             it.value().removeIf(retiredFloating);

@@ -38,13 +38,8 @@ def verify_wave_component_identity(root,check):
 
 def verify_first_package_sources(root,check):
     fixture=Path(root)/'first-package-fixture';fixture.mkdir()
-    native={'version':'2.16.2','channel':'formal','dirty':False,'sourceDirty':False,
-            'suiteSdk':'1.0.2','nativeSurfaceAbi':1,'qt':'6.10.2','fixtureOnly':True}
-    adapter={'coreVersion':'2.14.2','protocolVersion':1,'qt':'6.10.2','buildType':'Release','fixtureOnly':True}
-    payloads={'native':{'build-info.json':json.dumps(native).encode(),'component.dll':b'unit fixture'},
-              'nativeLicenses':{'LICENSE.txt':b'unit fixture license'},
-              'adapter':{'build-info.json':json.dumps(adapter).encode(),'adapter.exe':b'unit fixture'},
-              'documents':{'index.html':b'<p>unit fixture</p>','bridge.js':b'// unit fixture'}}
+    tickx={'version':'0.15.10','revision':'stable-wave','capabilities':['wave-style/v1']}
+    payloads={'documents':{'index.html':b'<p>unit fixture</p>','bridge.js':b'// unit fixture'}}
     sources={}
     for role,files in payloads.items():
         directory=fixture/role;directory.mkdir()
@@ -55,10 +50,12 @@ def verify_first_package_sources(root,check):
         sources[role]={'root':str(directory),'files':hashes,
                        'provenance':{'file':str(proof),'sha256':digest(proof),'keys':['files']}}
     baseline=fixture/'approved-baseline-fixture.json'
-    dump(baseline,{'fixtureOnly':True,'native':native,'adapter':adapter})
+    dump(baseline,{'fixtureOnly':True,'suiteSdkVersion':'1.0.2','nativeComponents':{'tickx':tickx}})
     dependencies=fixture/'dependencies.json'
     dump(dependencies,{'ZEROSLACK_DOCUMENT_EDITORS_DIR':{'files':sources['documents']['files']}})
     build=fixture/'build';(build/'generated').mkdir(parents=True)
+    (build/'components/tickx').mkdir(parents=True)
+    dump(build/'components/tickx/build-info.json',tickx)
     suite=build/'generated/suiteapp-build.json';dump(suite,{'sdkVersion':'1.0.2'})
     receipt={'sourceRoot':str(gate.REPOSITORY),'buildDirectory':str(build),'dependencyManifest':str(dependencies)}
     plan={'schema':'zeroslack.package-sources/v1','sources':sources,'distribution':'standalone',
@@ -72,10 +69,10 @@ def verify_first_package_sources(root,check):
         except (PolicyError,OSError) as error:check(message in str(error),name)
         else:check(False,name)
     check(verify()==plan and not (fixture/'welcome').exists(),
-          'first package accepts four actual source inventories without welcome')
+          'first package accepts the approved document inventory')
     for role,entry in sources.items():
         changed=json.loads(json.dumps(plan));del changed['sources'][role]
-        rejected('First packaging needs explicit',role+' source is mandatory',changed)
+        rejected('First packaging needs the approved',role+' source is mandatory',changed)
         proof=Path(entry['provenance']['file']);original_proof=proof.read_bytes()
         proof.write_bytes(original_proof+b'\n')
         rejected('Package source provenance changed',role+' changed provenance rejected')
@@ -92,9 +89,12 @@ def verify_first_package_sources(root,check):
         rejected('Package source inventory/content changed',role+' missing payload rejected')
         payload.write_bytes(original_payload)
     changed=json.loads(json.dumps(plan));changed['sources']['welcome']=sources['documents']
-    rejected('First packaging needs explicit','retired welcome source is not an accepted role',changed)
+    rejected('First packaging needs the approved','retired welcome source is not an accepted role',changed)
     changed=json.loads(json.dumps(plan));changed['componentBaseline']['sha256']='0'*64
     rejected('Approved component baseline changed','component approval fingerprint remains mandatory',changed)
+    dump(build/'components/tickx/build-info.json',{**tickx,'revision':'unapproved'})
+    rejected('Wave component differs','changed Wave provenance rejected')
+    dump(build/'components/tickx/build-info.json',tickx)
     dump(suite,{'sdkVersion':'0.9.0'})
     rejected('Suite SDK downgrade refused','generated SDK compatibility remains mandatory')
     dump(suite,{'sdkVersion':'1.0.2'})
@@ -146,7 +146,38 @@ def verify_install_manifest(root,check):
         else:check(False,label+' is still rejected')
 
 
+def verify_component_retirement(root,check):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('install_release_retirement',gate.REPOSITORY/'scripts/install-release.py')
+    installer=importlib.util.module_from_spec(spec);spec.loader.exec_module(installer)
+    wave={'version':'0.15.10','revision':'wave','sourcePatchSha256':'p','capabilities':['wave-style/v1']}
+    old={'id':'zeroslack','version':'0.35.23','suiteSdkVersion':'1.0.2',
+         'nativeComponents':{'tickx':wave,'xips':{'version':'2.16.2'}},'assetAdapter':{'coreVersion':'2.14.2'}}
+    new={'version':'0.35.24','suiteSdkVersion':'1.0.2','nativeComponents':{'tickx':wave}}
+    suite={'components':[old,{'id':'wave','version':'unrelated'}]}
+    installer.verify_upgrade(old,new)
+    updated=installer.updated_suite_manifest(suite,new,old['version'])
+    check('assetAdapter' not in updated['components'][0] and updated['components'][0]['nativeComponents']=={'tickx':wave}
+          and updated['components'][1]==suite['components'][1], '0.35.23 upgrade retires only xIPs and preserves the Wave component and peer')
+    for candidate in ({**new,'assetAdapter':{}},{**new,'nativeComponents':old['nativeComponents']},
+                      {**new,'suiteSdkVersion':'0.9.0'},{**new,'nativeComponents':{}},
+                      {**new,'nativeComponents':{'tickx':{**wave,'revision':'other'}}}):
+        try: installer.verify_upgrade(old,candidate)
+        except PolicyError: pass
+        else: raise AssertionError('Unsupported upgrade accepted: '+str(candidate))
+    fixture=Path(root)/'retired-payload';fixture.mkdir()
+    gate.verify_retired_components(fixture,new)
+    folder=fixture/'components/xips-asset-adapter';folder.mkdir(parents=True)
+    (folder/'user-notes.txt').write_text('preserve user file')
+    gate.verify_retired_components(fixture,new,allow_extras=True)
+    (folder/'xips-cli.exe').write_bytes(b'retired runtime')
+    try: gate.verify_retired_components(fixture,new,allow_extras=True)
+    except PolicyError: check(True,'installed payload keeps user notes and rejects a surviving private CLI')
+    else: raise AssertionError('Retired adapter CLI accepted')
+
+
 def verify_release_reuse(root,check):
+    verify_component_retirement(root,check)
     root=Path(root)/'release-reuse';root.mkdir()
     policy={'resources':[]}
     def rejected(action,name):

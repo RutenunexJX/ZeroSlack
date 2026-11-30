@@ -1,7 +1,6 @@
 #include "templatemanagerdialog.h"
 #include "roundedicons.h"
 #include "ordinarytemplateplan.h"
-#include "../integrations/xips/xipscontextprovider.h"
 #include "editorfileidentity.h"
 #include "slangmanager.h"
 #include "tsdocument.h"
@@ -82,13 +81,10 @@ TemplateManagerDialog::TemplateManagerDialog(UserTemplateService *s, const Simul
     restore->setToolTip("Remove this template's custom definition and visibility override in the selected scope. Inherit the lower-priority definition.");
     leftLayout->addWidget(restore);
     connect(restore, &QPushButton::clicked, this, &TemplateManagerDialog::resetOverride);
-    auto *import = UiControls::pushButton("Import legacy mappings…", left);
-    leftLayout->addWidget(import);
     auto* importResource = UiControls::pushButton("Import resource…", left);
     auto* exportResource = UiControls::pushButton("Export selected resource…", left);
     leftLayout->addWidget(importResource); leftLayout->addWidget(exportResource);
     auto *roles = UiControls::pushButton("Signal roles…", left);
-    import->setIcon(RoundedIcons::icon(RoundedIcons::Import));
     importResource->setIcon(RoundedIcons::icon(RoundedIcons::Import));
     exportResource->setIcon(RoundedIcons::icon(RoundedIcons::Export));
     roles->setIcon(RoundedIcons::icon(RoundedIcons::SignalRoles));
@@ -147,33 +143,6 @@ TemplateManagerDialog::TemplateManagerDialog(UserTemplateService *s, const Simul
     auto *addPackage = UiControls::pushButton("Add package files…", sourcePage);
     addPackage->setIcon(RoundedIcons::icon(RoundedIcons::Package));
     sourceLayout->addWidget(addPackage);
-    auto *update = UiControls::pushButton("Update in xIPs…", sourcePage);
-    update->setIcon(RoundedIcons::icon(RoundedIcons::AssetSync));
-    update->setObjectName("updateInXips");
-    connect(update, &QPushButton::clicked, this,
-            [this]
-            {
-                if (publishAssets)
-                    publishAssets(kind->currentText(), name->text(),
-                                  packages->toPlainText().split('\n', Qt::SkipEmptyParts));
-            });
-    sourceLayout->addWidget(update);
-    assetNotice = UiControls::label(sourcePage);
-    assetNotice->setWordWrap(true);
-    sourceLayout->addWidget(assetNotice);
-    auto *browse = UiControls::pushButton("Browse assets…", sourcePage);
-    browse->setIcon(RoundedIcons::icon(RoundedIcons::IpLibrary));
-    sourceLayout->addWidget(browse);
-    connect(browse, &QPushButton::clicked, this,
-            [this]
-            {
-                if (openAssets)
-                    openAssets();
-            });
-    assetWatcher = new QFileSystemWatcher(this);
-    connect(assetWatcher, &QFileSystemWatcher::fileChanged, this, [this] { refreshAssetState(); });
-    connect(assetWatcher, &QFileSystemWatcher::directoryChanged, this, [this] { refreshAssetState(); });
-    connect(packages, &QPlainTextEdit::textChanged, this, &TemplateManagerDialog::refreshAssetState);
     tabs->addTab(sourcePage, "Package");
     auto *inputPage = new QWidget(tabs);
     auto *inputLayout = new QVBoxLayout(inputPage);
@@ -274,23 +243,6 @@ TemplateManagerDialog::TemplateManagerDialog(UserTemplateService *s, const Simul
             });
     connect(fieldRemove, &QPushButton::clicked, this,
             [this] { fieldTable->removeRow(fieldTable->currentRow()); });
-    connect(import, &QPushButton::clicked, this,
-            [this]
-            {
-                const auto file =
-                    QFileDialog::getOpenFileName(this, "Import legacy command mappings", workspace,
-                                                 "Command metadata (xips-commands.json)");
-                if (file.isEmpty())
-                    return;
-                const auto report = service->migrateXipsCommands(file);
-                if (report.valid)
-                {
-                    reload();
-                    status("Mappings imported. Original files were retained.");
-                }
-                else
-                    status(reportText(report));
-            });
     connect(importResource, &QPushButton::clicked, this, [this] {
         const auto path = QFileDialog::getOpenFileName(this, "Import one resource", {}, "Resource (*.json)");
         if (path.isEmpty()) return;
@@ -321,51 +273,7 @@ TemplateManagerDialog::TemplateManagerDialog(UserTemplateService *s, const Simul
     split->setSizes({240, 640});
     reload();
     load(-1);
-    refreshAssetState();
     if (!service->loadReport().valid) status(reportText(service->loadReport()));
-}
-void TemplateManagerDialog::setPackageInputs(const QStringList &files)
-{
-    packages->setPlainText(files.join('\n'));
-}
-void TemplateManagerDialog::refreshAssetState()
-{
-    const auto watched = assetWatcher->files() + assetWatcher->directories();
-    if (!watched.isEmpty())
-        assetWatcher->removePaths(watched);
-    QStringList paths;
-    for (const auto &path : packages->toPlainText().split('\n', Qt::SkipEmptyParts))
-        if (QFileInfo(path).isFile())
-            paths << path;
-    QStringList states;
-    for (const auto &value :
-         XipsHostBridge::sourceBindings(workspace, packages->toPlainText().split('\n', Qt::SkipEmptyParts)))
-    {
-        const auto binding = value.toMap();
-        const auto root = QDir(workspace).filePath(binding.value("path").toString());
-        for (const auto &file : binding.value("files").toStringList())
-        {
-            const auto path = binding.value("singleFile").toBool() ? root : QDir(root).filePath(file);
-            if (QFileInfo(path).isFile())
-                paths << path;
-        }
-        states << QStringLiteral("%1 · Pinned %2 · Local copy %3")
-                      .arg(binding.value("name").toString(), binding.value("revision").toString(),
-                           binding.value("localState").toString());
-    }
-    const auto references = QDir(workspace).filePath(".zeroslack/xips-references.json");
-    if (QFileInfo::exists(references))
-        paths << references;
-    const auto filesToWatch = paths;
-    for (const auto &path : filesToWatch)
-        paths << QFileInfo(path).absolutePath();
-    paths.removeDuplicates();
-    if (!paths.isEmpty())
-        assetWatcher->addPaths(paths);
-    assetNotice->setText(
-        states.isEmpty()
-            ? QStringLiteral("No xIPs asset binding. Use Update in xIPs to register this package.")
-            : states.join('\n'));
 }
 void TemplateManagerDialog::status(const QString &text)
 {
@@ -908,24 +816,6 @@ void TemplateManagerDialog::bindCallable()
             kind->setCurrentText(
                 record.declarationKind == SymbolTaxonomy::DeclarationKind::Task ? "task" : "function");
             auto files = packages->toPlainText().split('\n', Qt::SkipEmptyParts);
-            const auto bindings = XipsHostBridge::sourceBindings(workspace, {record.location.fileName});
-            for (const auto &value : bindings)
-            {
-                const auto binding = value.toMap();
-                QStringList ordered;
-                const auto root = QDir(workspace).filePath(binding.value("path").toString());
-                for (const auto &file : binding.value("compileOrder").toStringList())
-                {
-                    const auto path = binding.value("singleFile").toBool() ? root : QDir(root).filePath(file);
-                    if (QFileInfo(path).isFile())
-                        ordered << path;
-                }
-                if (!ordered.isEmpty())
-                {
-                    files = ordered + files;
-                    files.removeDuplicates();
-                }
-            }
             QSet<QString> packageFiles;
             for (const auto &candidate : symbols)
                 if (candidate.declarationKind == SymbolTaxonomy::DeclarationKind::Package)

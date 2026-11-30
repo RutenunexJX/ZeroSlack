@@ -845,29 +845,9 @@ message(STATUS
     "ZeroSlack core library type: ${ZEROSLACK_CORE_LIBRARY_TYPE}")
 
 add_subdirectory(components/rtleditcore)
-set(ZEROSLACK_XIPS_ASSET_ADAPTER_DIR "" CACHE PATH "Verified independent xIPs 2.14.2 adapter runtime")
-if(ZEROSLACK_XIPS_ASSET_ADAPTER_DIR)
-    if(NOT EXISTS "${ZEROSLACK_XIPS_ASSET_ADAPTER_DIR}/xips-asset-adapter.exe" OR NOT EXISTS "${ZEROSLACK_XIPS_ASSET_ADAPTER_DIR}/xips-cli.exe")
-        message(FATAL_ERROR "The xIPs asset adapter and pinned verification CLI are required together.")
-    endif()
-    add_custom_command(TARGET zeroslack_core POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory "${ZEROSLACK_XIPS_ASSET_ADAPTER_DIR}"
-            "$<TARGET_FILE_DIR:zeroslack_core>/components/xips-asset-adapter" VERBATIM)
-endif()
-
-
 target_sources(zeroslack_core PRIVATE
-    src/integrations/native/nativecontextview.cpp
-    src/integrations/native/nativecontextview.h
     src/integrations/simdock/simdockcontextprovider.cpp
     src/integrations/simdock/simdockcontextprovider.h
-    src/integrations/xips/xipscontextprovider.cpp
-    src/integrations/xips/xipscontextprovider.h
-    src/integrations/xips/xipsassetsync.cpp
-    src/integrations/xips/xipsassetsync.h
-    src/ui/xipsassetsyncdialog.cpp
-    src/ui/xipsassetsyncdialog.h
-    resources/zeroslack_xips.qrc
     src/commands/exposesignaltotopservice.cpp
     src/commands/exposesignaltotoppreview.cpp
 )
@@ -972,7 +952,6 @@ if(WIN32 AND TARGET Qt6::QOffscreenIntegrationPlugin)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::QOffscreenIntegrationPlugin>" "$<TARGET_FILE_DIR:zeroslack_cli>/platforms")
 endif()
 include(cmake/SimDock.cmake)
-include(cmake/NativeComponents.cmake)
 if(SuiteApp_FOUND)
     target_sources(zeroslack_core PRIVATE src/automation/automationhost.cpp src/automation/automationhost.h)
     target_link_libraries(zeroslack_core PRIVATE SuiteApp::suiteapp)
@@ -1761,39 +1740,8 @@ if(BUILD_TESTING)
     target_link_libraries(pinloom_code_link_store_test
         PRIVATE zeroslack_core Qt6::Test)
 
-    add_executable(xips_context_provider_test test_sv/xips_context_provider_test.cpp)
-    target_link_libraries(xips_context_provider_test PRIVATE zeroslack_core Qt6::Test)
-
-    foreach(fixture native_component_fixture native_component_bad_abi native_component_no_factory)
-        add_library(${fixture} SHARED test_sv/native_component_fixture.cpp)
-        target_link_libraries(${fixture} PRIVATE Qt6::Widgets)
-        set_target_properties(${fixture} PROPERTIES
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-fixtures/common"
-            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-fixtures/common")
-    endforeach()
-    target_compile_definitions(native_component_bad_abi PRIVATE NATIVE_FIXTURE_BAD_ABI)
-    target_compile_definitions(native_component_no_factory PRIVATE NATIVE_FIXTURE_MISSING_FACTORY)
-    add_library(native_fixture_private_dependency SHARED test_sv/native_component_private_dependency.cpp)
-    target_link_libraries(native_fixture_private_dependency PRIVATE Qt6::Core)
-    add_library(native_component_isolated_fixture SHARED test_sv/native_component_fixture.cpp)
-    target_compile_definitions(native_component_isolated_fixture PRIVATE NATIVE_FIXTURE_PRIVATE_DEPENDENCY)
-    target_link_libraries(native_component_isolated_fixture PRIVATE Qt6::Widgets native_fixture_private_dependency)
-    set_target_properties(native_fixture_private_dependency native_component_isolated_fixture PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-fixtures/isolated"
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/native-fixtures/isolated")
-    add_executable(native_component_host_test test_sv/native_component_host_test.cpp)
-    target_link_libraries(native_component_host_test PRIVATE zeroslack_core Qt6::Test)
-    target_compile_definitions(native_component_host_test PRIVATE
-        NATIVE_FIXTURE_GOOD="$<TARGET_FILE:native_component_fixture>"
-        NATIVE_FIXTURE_BAD="$<TARGET_FILE:native_component_bad_abi>"
-        NATIVE_FIXTURE_NO_FACTORY="$<TARGET_FILE:native_component_no_factory>"
-        NATIVE_FIXTURE_ISOLATED="$<TARGET_FILE:native_component_isolated_fixture>")
-    add_dependencies(native_component_host_test native_component_fixture native_component_bad_abi native_component_no_factory native_component_isolated_fixture)
     add_executable(native_component_integration_test test_sv/native_component_integration_test.cpp)
     target_link_libraries(native_component_integration_test PRIVATE zeroslack_core Qt6::Test)
-    if(TARGET zeroslack_deploy_xips)
-        add_dependencies(native_component_integration_test zeroslack_deploy_xips)
-    endif()
     add_executable(native_mainwindow_integration_test test_sv/native_mainwindow_integration_test.cpp)
     target_link_libraries(native_mainwindow_integration_test PRIVATE zeroslack_core Qt6::Test)
     add_dependencies(native_mainwindow_integration_test native_component_integration_test)
@@ -2482,44 +2430,9 @@ if(BUILD_TESTING)
             "QT_PLUGIN_PATH=${QT_INSTALL_PREFIX}/plugins"
             $<TARGET_FILE:pinloom_code_link_store_test>
     )
-    add_test(NAME xips_context_provider_test
-        COMMAND ${CMAKE_COMMAND} -E env
-            "PATH=${ZEROSLACK_TEST_PATH}" "QT_QPA_PLATFORM=offscreen"
-            "QT_PLUGIN_PATH=${QT_INSTALL_PREFIX}/plugins"
-            $<TARGET_FILE:xips_context_provider_test> -o -,txt)
-    set_tests_properties(xips_context_provider_test PROPERTIES TIMEOUT 60)
-    add_test(NAME native_component_host_test
-        COMMAND ${CMAKE_COMMAND} -E env
-            "PATH=${ZEROSLACK_TEST_PATH}" "QT_QPA_PLATFORM=offscreen"
-            "QT_PLUGIN_PATH=${QT_INSTALL_PREFIX}/plugins"
-            $<TARGET_FILE:native_component_host_test> -o -,txt)
-    set_tests_properties(native_component_host_test PROPERTIES TIMEOUT 60)
-    option(ZEROSLACK_TEST_REAL_NATIVE_COMPONENTS "Register host integration with the real xIPs component" OFF)
-    if(ZEROSLACK_TEST_REAL_NATIVE_COMPONENTS)
-        if(NOT ZEROSLACK_XIPS_COMPONENT_DIR)
-            message(FATAL_ERROR "Real native integration requires ZEROSLACK_XIPS_COMPONENT_DIR")
-        endif()
-        add_test(NAME native_component_integration_test
-            COMMAND ${CMAKE_COMMAND} -E env
-                "PATH=${ZEROSLACK_TEST_PATH}" "QT_QPA_PLATFORM=offscreen"
-                "QT_PLUGIN_PATH=${QT_INSTALL_PREFIX}/plugins"
-                "XIPS_BROWSER_LIBRARY=$<TARGET_FILE_DIR:demo>/components/xips/xips-browser.dll"
-                $<TARGET_FILE:native_component_integration_test> -o -,txt)
-        set_tests_properties(native_component_integration_test PROPERTIES TIMEOUT 90 LABELS "native-real")
-        set_tests_properties(xips_context_provider_test PROPERTIES
-            ENVIRONMENT "XIPS_BROWSER_LIBRARY=$<TARGET_FILE_DIR:demo>/components/xips/xips-browser.dll")
-        set(ZEROSLACK_TEST_QUESTA_EXECUTABLE "" CACHE FILEPATH "Actual Questa executable for native MainWindow lifecycle regression")
-        if(ZEROSLACK_TEST_QUESTA_EXECUTABLE)
-            add_test(NAME native_mainwindow_integration_test
-                COMMAND ${CMAKE_COMMAND} -E env
-                    "PATH=${ZEROSLACK_TEST_PATH}" "QT_QPA_PLATFORM=offscreen"
-                    "QT_PLUGIN_PATH=${QT_INSTALL_PREFIX}/plugins"
-                    "XIPS_BROWSER_LIBRARY=$<TARGET_FILE_DIR:demo>/components/xips/xips-browser.dll"
-                    "SIMDOCK_TEST_QUESTA=${ZEROSLACK_TEST_QUESTA_EXECUTABLE}"
-                    $<TARGET_FILE:native_mainwindow_integration_test> -o -,txt)
-            set_tests_properties(native_mainwindow_integration_test PROPERTIES TIMEOUT 180 LABELS "native-real")
-        endif()
-    endif()
+    zeroslack_qt_test_command(simulation_host_command native_component_integration_test native_component_integration_test)
+    add_test(NAME native_component_integration_test COMMAND ${simulation_host_command})
+    set_tests_properties(native_component_integration_test PROPERTIES TIMEOUT 90)
     if(SuiteApp_FOUND)
         add_test(NAME zeroslack_suiteapp_integration_test
             COMMAND ${CMAKE_COMMAND} -E env

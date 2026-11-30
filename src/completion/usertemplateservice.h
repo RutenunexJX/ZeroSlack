@@ -74,7 +74,6 @@ public:
     QString storageRevision(bool workspace) const;
     static QJsonObject toJson(const UserTemplateRecord& record);
     static UserTemplateLoadReport fromJson(const QJsonObject& object);
-    UserTemplateSaveReport migrateXipsCommands(const QString& metadataPath, const QVariantMap& asset = {}) const;
     static QList<UserTemplateRecord> simulationBuiltins();
     QVariantMap signalRoles() const;
     QString setSignalRoles(const QVariantMap& roles) const;

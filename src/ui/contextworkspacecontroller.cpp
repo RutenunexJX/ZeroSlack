@@ -70,7 +70,6 @@ bool hasBuiltInProviderIcon(const QString& providerId)
     return providerId == QStringLiteral("temporaryEditor")
         || providerId == QStringLiteral("liveInsights")
         || providerId.startsWith(QStringLiteral("rtlInsight."))
-        || providerId == QStringLiteral("xips")
         || providerId == QStringLiteral("simdock")
         || providerId == QStringLiteral("pinloom");
 }

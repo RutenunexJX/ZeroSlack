@@ -612,13 +612,16 @@ void verifyRetiredHubLayout()
     ContextWorkspaceState old;
     old.valid = true;
     old.dockVisible = true;
-    old.pinnedResources = {hub.toVariantMap(), docked.toVariantMap()};
-    old.activePinnedResourceKey = hub.stableKey();
+    auto retiredAsset = hub;
+    retiredAsset.providerId = "xips";
+    old.pinnedResources = {hub.toVariantMap(), retiredAsset.toVariantMap(), docked.toVariantMap()};
+    old.activePinnedResourceKey = retiredAsset.stableKey();
     old.dockSections = {{hub.stableKey(), false, 260}, {docked.stableKey(), false, 300}};
     old.floatingInstances = {oldFloating, liveFloating};
     old.documentFloatingLayouts.insert("rtl/other.sv", {oldFloating, documentFloating});
     old.documentFloatingLayouts.insert("rtl/retired.sv", {oldFloating});
     old.documentFloatingOrder = {"rtl/other.sv", "rtl/retired.sv"};
+    old.providerStates.insert("xips", QVariantMap{{"library", "old-library"}});
     old.providerStates.insert("workspaceHub", QVariantMap{{"previewVisible", true}});
     old.providerStates.insert("testProvider", QVariantMap{{"expanded", true}});
 
@@ -635,7 +638,7 @@ void verifyRetiredHubLayout()
               && clean.documentFloatingLayouts.value("rtl/other.sv") == QList<ContextFloatingInstanceState>{documentFloating}
               && clean.documentFloatingOrder == QStringList{"rtl/other.sv"}
               && !clean.documentFloatingLayouts.contains("rtl/retired.sv")
-              && !clean.providerStates.contains("workspaceHub") && clean.providerStates.contains("testProvider")
+              && !clean.providerStates.contains("workspaceHub") && !clean.providerStates.contains("xips") && clean.providerStates.contains("testProvider")
               && clean.activePinnedResourceKey.isEmpty() && clean.dockSections.size() == 1
               && clean.dockSections.first().resourceKey == docked.stableKey(),
           "retired_hub_load: all Hub placements are discarded while other state survives");

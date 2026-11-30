@@ -4705,7 +4705,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (workspaceSimulation) componentError = workspaceSimulation->canChangeWorkspace();
     if (!componentError.isEmpty()) { event->ignore(); postActivityMessage(componentError, 6000); return; }
     if ((simulationWorkspace && !simulationWorkspace->canClose(&componentError))
-        || (simulationCommands && !simulationCommands->canClose(&componentError))
         || (contextWorkspaceController && !contextWorkspaceController->canCloseResources(&componentError))) {
         event->ignore();
         postActivityMessage(componentError, 6000);

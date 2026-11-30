@@ -14,8 +14,6 @@ param(
     [Alias("RegMapWorkbenchDirectory")]
     [string]$CsrioDirectory,
 
-    [Parameter(Mandatory = $true)]
-    [string]$XipsDirectory,
 
     [Parameter(Mandatory = $true)]
     [string]$RuntimeInstallDirectory,
@@ -32,7 +30,6 @@ param(
     [string]$TickxVersion = "",
     [Alias("RegMapWorkbenchVersion")]
     [string]$CsrioVersion = "",
-    [string]$XipsVersion = "",
     [string]$RuntimeVersion = "",
     [string]$PythonExecutable = "",
     [switch]$ReplaceExisting
@@ -88,7 +85,6 @@ $zeroSlackSource = Resolve-RequiredDirectory $ZeroSlackDirectory "ZeroSlack"
 $pinloomSource = Resolve-RequiredDirectory $PinloomDirectory "Pinloom"
 $waveSource = Resolve-RequiredDirectory $TickxDirectory "Tickx"
 $regMapSource = Resolve-RequiredDirectory $CsrioDirectory "Csrio"
-$xipsSource = Resolve-RequiredDirectory $XipsDirectory "xIPs"
 $runtimeInstall = Resolve-RequiredDirectory $RuntimeInstallDirectory "Suite Runtime install"
 $toolchainSource = Resolve-RequiredDirectory $ToolchainDirectory "Wave toolchain"
 $qtBin = Resolve-RequiredDirectory $QtBinDirectory "Qt bin"
@@ -117,9 +113,6 @@ Assert-RequiredFile $waveSource "Tickx.exe"
 Assert-RequiredFile $waveSource "wavewidgets.dll"
 Assert-RequiredFile $regMapSource "Csrio.exe"
 Assert-RequiredFile $regMapSource "regmapc.exe"
-foreach ($file in @("xips.exe", "xips-cli.exe", "xips-browser.dll", "assets\icons\xips-256.png")) {
-    Assert-RequiredFile $xipsSource $file
-}
 Assert-RequiredFile $runtimeInstall "bin\suite-runtime.exe"
 Assert-RequiredFile $runtimeInstall "bin\suite-cli.exe"
 Assert-RequiredFile $toolchainSource "wave-toolchain-bundle.json"
@@ -152,7 +145,6 @@ $zeroSlackTarget = Join-Path $appsDirectory "ZeroSlack-win64"
 $pinloomTarget = Join-Path $appsDirectory "Pinloom"
 $waveTarget = Join-Path $appsDirectory "Tickx"
 $regMapTarget = Join-Path $appsDirectory "Csrio"
-$xipsTarget = Join-Path $appsDirectory "xIPs"
 $runtimeTarget = Join-Path $appsDirectory "Runtime"
 $toolchainTarget = Join-Path $appsDirectory "Toolchain"
 
@@ -173,7 +165,6 @@ foreach ($embeddedWaveDirectory in @("Tickx", "WaveWorkbench")) {
 Copy-DirectoryContents $pinloomSource $pinloomTarget
 Copy-DirectoryContents $waveSource $waveTarget
 Copy-DirectoryContents $regMapSource $regMapTarget
-Copy-DirectoryContents $xipsSource $xipsTarget
 Copy-DirectoryContents $toolchainSource $toolchainTarget
 
 New-Item -ItemType Directory -Path $runtimeTarget -Force | Out-Null
@@ -221,14 +212,6 @@ $components = @(
         version = Resolve-ComponentVersion `
             $CsrioVersion (Join-Path $regMapTarget "Csrio.exe")
         executable = "Apps/Csrio/Csrio.exe"
-    },
-    [ordered]@{
-        id = "xips"
-        version = Resolve-ComponentVersion $XipsVersion (Join-Path $xipsTarget "xips.exe")
-        executable = "Apps/xIPs/xips.exe"
-        cli = "Apps/xIPs/xips-cli.exe"
-        icon = "Apps/xIPs/assets/icons/xips-256.png"
-        nativeSurfaceAbi = 1
     }
 )
 $manifest = [ordered]@{

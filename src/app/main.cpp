@@ -57,8 +57,6 @@ int main(int argc, char *argv[])
         qputenv("ZEROSLACK_EDITING_TIME_STORAGE_PATH", (isolatedProfile + "/editing-time.json").toUtf8());
         qputenv("ZEROSLACK_SIMULATION_CACHE_ROOT", (isolatedProfile + "/simulation").toUtf8());
         qputenv("ZEROSLACK_SIMDOCK_LEGACY_SETTINGS_PATH", (isolatedProfile + "/legacy.ini").toUtf8());
-        qputenv("XIPS_ASSET_ADAPTER_STATE", (isolatedProfile + "/asset-adapter").toUtf8());
-        qputenv("XIPS_LIBRARY", (isolatedProfile + "/library").toUtf8());
     }
 #if defined(ZEROSLACK_ELA_BUILD)
     const bool iniProfile = true;

@@ -14,7 +14,6 @@
 #include "panellayoutcontroller.h"
 #include "pinloomcodelinkcoordinator.h"
 #include "pinloomcontextprovider.h"
-#include "../integrations/xips/xipscontextprovider.h"
 #include "simulationcommandservice.h"
 #include "pinloomhostclient.h"
 #include "settingscenterservice.h"
@@ -345,23 +344,17 @@ void MainWindow::setupContextWorkspace()
         std::move(pinloomProvider));
 
     simulationCommands = std::make_unique<SimulationCommandService>(tabManager.get(), workspaceManager.get(), this);
-    simulationCommands->showBrowser = [this] { contextWorkspaceController->openTool(QStringLiteral("xips")); };
-    connect(simulationCommands.get(), &SimulationCommandService::message, this, [this](const QString& message) { postActivityMessage(message, 8000); });
-    contextWorkspaceController->registerProvider(
-        std::make_unique<XipsContextProvider>(tabManager.get(), workspaceManager.get(), simulationCommands.get()));
 
     connect(contextWorkspaceController.get(), &ContextWorkspaceController::resourceCloseRejected,
             this, [this](const QString &reason) { postActivityMessage(reason, 6000); });
     if (workspaceManager) {
         const QPointer<ContextWorkspaceController> controller(contextWorkspaceController.get());
         const QPointer<SimDockContextView> simulation(simulationWorkspace.get());
-        const QPointer<SimulationCommandService> commands(simulationCommands.get());
-        workspaceManager->setWorkspaceTransitionGuard([this, controller, simulation, commands] {
+        workspaceManager->setWorkspaceTransitionGuard([this, controller, simulation] {
             QString error;
             if (workspaceSimulation) error = workspaceSimulation->canChangeWorkspace();
             if (!error.isEmpty()) return error;
             if (simulation && !simulation->canClose(&error)) return error;
-            if (commands && !commands->canClose(&error)) return error;
             if (controller && !controller->canCloseResources(&error))
                 return error.isEmpty() ? QStringLiteral("An embedded component is busy.") : error;
             if (linkedContextController && !linkedContextController->setActive(false))

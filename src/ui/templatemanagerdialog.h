@@ -9,7 +9,6 @@ class QComboBox;
 class QPlainTextEdit;
 class QTableWidget;
 class QCheckBox;
-class QFileSystemWatcher;
 class QPushButton;
 
 class ZEROSLACK_API TemplateManagerDialog final : public UiDialog
@@ -18,14 +17,6 @@ class ZEROSLACK_API TemplateManagerDialog final : public UiDialog
   public:
     TemplateManagerDialog(UserTemplateService *service, const SimulationCommandRequest &request,
                           const QString &workspace, QWidget *parent = nullptr);
-    void refreshAssets()
-    {
-        refreshAssetState();
-    }
-    void setPackageInputs(const QStringList &files);
-    std::function<void()> openAssets;
-    std::function<void(const QString &, const QString &, const QStringList &)> publishAssets;
-
   private:
     void reload();
     void load(int row);
@@ -41,7 +32,6 @@ class ZEROSLACK_API TemplateManagerDialog final : public UiDialog
     void addInput(const QString &name, const QVariantMap &input = {});
     QVariantMap inputs() const;
     void status(const QString &text);
-    void refreshAssetState();
     UserTemplateService *service;
     SimulationCommandRequest request;
     QString workspace;
@@ -49,7 +39,6 @@ class ZEROSLACK_API TemplateManagerDialog final : public UiDialog
     UserTemplateRecord selected;
     quint64 revision = 0;
     quint64 operation = 0;
-    QFileSystemWatcher *assetWatcher;
     QListWidget *list;
     QLineEdit *name, *description, *symbol, *aliases, *extensions;
     QCheckBox* acceptsBody;
@@ -58,6 +47,6 @@ class ZEROSLACK_API TemplateManagerDialog final : public UiDialog
     QTableWidget *inputTable, *fieldTable;
     QLineEdit *tag, *eventMessage, *condition;
     QCheckBox *messageInput;
-    QLabel *notice, *assetNotice;
+    QLabel *notice;
     QPushButton *erase, *restore;
 };

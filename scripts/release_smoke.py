@@ -46,8 +46,7 @@ def smoke(package,output,gui=False,installed_extras=False):
     env={k:v for k,v in os.environ.items() if not k.startswith(('QT_','ZEROSLACK_','XIPS_','SIMDOCK_'))}
     env.update(PATH=str(package)+';C:/Windows/System32;C:/Windows',QT_PLUGIN_PATH=str(package),QT_QPA_PLATFORM='offscreen',
                ZEROSLACK_PROFILE_ROOT=str(profile),ZEROSLACK_EDITING_TIME_STORAGE_PATH=str(profile/'time.json'),
-               ZEROSLACK_SIMULATION_CACHE_ROOT=str(profile/'simulation'),ZEROSLACK_SIMDOCK_LEGACY_SETTINGS_PATH=str(profile/'legacy.ini'),
-               XIPS_LIBRARY=str(profile/'xips'),XIPS_ASSET_ADAPTER_STATE=str(profile/'adapter'))
+               ZEROSLACK_SIMULATION_CACHE_ROOT=str(profile/'simulation'),ZEROSLACK_SIMDOCK_LEGACY_SETTINGS_PATH=str(profile/'legacy.ini'))
     for key in ['APPDATA','LOCALAPPDATA','USERPROFILE','TEMP','TMP']:
         path=profile/key;path.mkdir();env[key]=str(path)
     result={'status':'running','package':str(package),'startedUtc':stamp(),'guiVerified':False,
@@ -85,16 +84,24 @@ def smoke(package,output,gui=False,installed_extras=False):
         wave_test=Path(receipt['buildDirectory'])/'editor_block_test.exe'
         require(digest(wave_test)==receipt['packageInputs'][wave_test.name],'Wave block test binary changed')
         temporary[package/wave_test.name]=wave_test
+        workspace_test=Path(receipt['buildDirectory'])/'native_mainwindow_integration_test.exe'
+        require(digest(workspace_test)==receipt['packageInputs'][workspace_test.name],'Workspace migration test binary changed')
+        temporary[package/workspace_test.name]=workspace_test
         copied={}
         try:
             for target,source in temporary.items():
                 require(not target.exists(),'Temporary smoke harness collides with package')
                 shutil.copy2(source,target);copied[target]=digest(target)
             native_env=env.copy();native_env.update(PATH='C:/Windows/System32;C:/Windows',
-                ZEROSLACK_MANAGED_SETTINGS_ROOT=str(output),XIPS_BROWSER_LIBRARY=str(package/'components/xips/xips-browser.dll'))
-            command('native-components',[package/test.name,'-o',str(output/'native.xml')+',xml','-o',str(output/'native.log')+',txt'],native_env)
+                ZEROSLACK_MANAGED_SETTINGS_ROOT=str(output))
+            command('simulation-workbench',[package/test.name,'-o',str(output/'native.xml')+',xml','-o',str(output/'native.log')+',txt'],native_env)
             incidents=list(ET.parse(output/'native.xml').getroot().iter('Incident'))
             require(incidents and all(x.get('type')=='pass' for x in incidents),'Native component cases failed/skipped')
+            host_env=dict(native_env,QT_QPA_PLATFORM='windows' if gui else 'offscreen')
+            command('legacy-workspace',[package/workspace_test.name,'legacyAssetWorkspaceKeepsFilesAndLocalTools',
+                    '-o',str(output/'legacy-workspace.xml')+',xml','-o',str(output/'legacy-workspace.log')+',txt'],host_env)
+            incidents=list(ET.parse(output/'legacy-workspace.xml').getroot().iter('Incident'))
+            require(incidents and all(x.get('type')=='pass' for x in incidents),'Legacy workspace restoration failed/skipped')
             command('wave-block',[package/wave_test.name,'tickxMemoryEditorPreviewAndIndependentCopy',
                     '-o',str(output/'wave-block.xml')+',xml','-o',str(output/'wave-block.log')+',txt'],native_env)
             incidents=list(ET.parse(output/'wave-block.xml').getroot().iter('Incident'))
@@ -121,6 +128,8 @@ def smoke(package,output,gui=False,installed_extras=False):
                 require(state['kind']=='gui' and any(Path(x['file'])==sv and not x['dirty'] for x in state['documents']),'Actual GUI did not open the clean fixture')
                 api('gui-inspect',{'command':'document.inspect','workspace':str(workspace),'file':str(sv)},session)
                 modules=module_paths(running.pid);dump(output/'gui-modules.json',modules)
+                require(not any(Path(p).name.casefold() in {'xips-browser.dll','xips-browser-impl.dll','xipsela.dll'} for p in modules),
+                        'A retired xIPs module was loaded')
                 for name in ['libzeroslack_core.dll','libzeroslack_semantic.dll','libzeroslack_documents.dll','Qt6Core.dll','Qt6Widgets.dll','ElaWidgetTools.dll']:
                     paths=[Path(p) for p in modules if Path(p).name.casefold()==name.casefold()]
                     require(len(paths)==1 and paths[0].parent==package,'GUI loaded a development DLL: '+name)

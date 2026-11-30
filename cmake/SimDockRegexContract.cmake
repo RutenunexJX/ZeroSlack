@@ -87,8 +87,6 @@ function(zeroslack_verify_reviewed_regex_contract source_dir source_revision ext
         src/completion/templatecapabilities.cpp
         src/completion/usertemplateservice.cpp
         src/editor/tbinputassist.cpp
-        src/integrations/xips/xipsassetsync.cpp
-        src/integrations/xips/xipscontextprovider.cpp
         src/simulation/simdock/core/projectstore.cpp
         src/simulation/simdock/core/simulationevents.cpp
         src/ui/linkedcontextcontroller.cpp

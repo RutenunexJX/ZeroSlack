@@ -282,7 +282,7 @@ telemetry stages; navigation completion is emitted only after GUI application.
 
 Editor-local Tree-sitter documents remain on the GUI thread. Semantic workers
 never retain editor widgets, mutable models or Slang objects in published state.
-SimDock/xIPs hosting and high-risk editing workflow boundaries are unchanged.
+SimDock hosting and high-risk editing workflow boundaries are unchanged.
 These are source-level design contracts. Runtime correctness and performance
 evidence is version-specific; use the bound source/runtime manifests and raw
 regression and benchmark logs in the corresponding validation delivery.

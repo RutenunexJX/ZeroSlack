@@ -10,7 +10,7 @@
 #include "editorsplitcontroller.h"
 #include "navigationpanecoordinator.h"
 #include "temporaryeditorcontextprovider.h"
-#include "../src/integrations/xips/xipscontextprovider.h"
+#include "../src/integrations/pinloom/pinloomcontextprovider.h"
 #include "workspacesessionstateservice.h"
 #include "ElaDrawerArea.h"
 #include "ElaTabWidget.h"
@@ -109,8 +109,6 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile.path());
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, profile.path());
         qputenv("ZEROSLACK_SESSION_STORAGE_PATH", profile.filePath("sessions.ini").toUtf8());
-        qputenv("XIPS_LIBRARY", profile.filePath("xips-library").toUtf8());
-        QDir().mkpath(profile.filePath("xips-library"));
         evidence = qEnvironmentVariable("ZEROSLACK_UI_EVIDENCE_DIR");
         if (!evidence.isEmpty()) QDir().mkpath(evidence);
         auto& theme = ApplicationThemeManager::instance();
@@ -123,8 +121,7 @@ private slots:
         QTest::newRow("maximized") << true;
     }
     void nativeDrag() {
-        if (QApplication::platformName() != "windows") QSKIP("Uses Win32 SendInput and the real xIPs DLL.");
-        QVERIFY(!qEnvironmentVariableIsEmpty("XIPS_BROWSER_LIBRARY"));
+        if (QApplication::platformName() != "windows") QSKIP("Uses Win32 SendInput.");
         QFETCH(bool, maximized);
         const QString prefix = maximized ? "max" : "normal";
         const QPoint cursorBefore = QCursor::pos();
@@ -148,10 +145,10 @@ private slots:
         QVERIFY(panels); panels->setAnimationsEnabled(false); panels->restorePanel("problems");
         auto* primary = panels->drawerContent(); QVERIFY(primary);
         const QString activePanel = panels->activeBottomPanelId();
-        XipsContextProvider provider(nullptr, nullptr);
-        const auto xips = provider.activationResource(workspace.path());
+        PinloomContextProvider provider(nullptr);
+        const auto library = provider.activationResource(workspace.path());
         const ContextPlacement pinned{ContextSurface::Docked, ContextPersistence::Kept, ContextBinding::Global};
-        QVERIFY(context->openResource(xips, pinned));
+        QVERIFY(context->openResource(library, pinned));
         EditorLocation location; location.filePath = source;
         const auto editor = TemporaryEditorContextProvider::resourceForLocation(location, workspace.path());
         QVERIFY(context->openResource(editor, pinned));
@@ -159,11 +156,11 @@ private slots:
         auto* registry = panels->tabHostController(); QVERIFY(registry);
         auto* primaryGroup = registry->regionGroup("bottom"); QVERIFY(primaryGroup);
         auto* primaryPage = primaryGroup->currentWidget(); QVERIFY(primaryPage);
-        const QString xipsKey = xips.stableKey(), editorKey = editor.stableKey();
-        QPointer<QWidget> xipsView = context->viewForResource(xipsKey);
+        const QString libraryKey = library.stableKey(), editorKey = editor.stableKey();
+        QPointer<QWidget> libraryView = context->viewForResource(libraryKey);
         QPointer<QWidget> editorView = context->viewForResource(editorKey);
-        QVERIFY(xipsView && editorView);
-        QVERIFY(xipsView->findChild<QWidget*>("xipsBrowser"));
+        QVERIFY(libraryView && editorView);
+        QCOMPARE(libraryView.data(), host->viewForResource(libraryKey));
         settle(window);
         capture(&window, prefix + "-start");
         const auto detach = [&](const QString& key) {
@@ -183,21 +180,21 @@ private slots:
             return sent && floated;
         };
         panels->setBottomCollapsed(true);
-        QVERIFY(detach(xipsKey));
+        QVERIFY(detach(libraryKey));
         QVERIFY(panels->isBottomCollapsed());
-        auto* floating = qobject_cast<ElaTabWidget*>(registry->groupForPage(host->sectionWidget(xipsKey)));
+        auto* floating = qobject_cast<ElaTabWidget*>(registry->groupForPage(host->sectionWidget(libraryKey)));
         QVERIFY(floating && floating->isFloatingTabWidget() && floating->window()->isVisible());
-        QVERIFY(floating->isAncestorOf(xipsView.data()));
+        QVERIFY(floating->isAncestorOf(libraryView.data()));
         QCOMPARE(host->viewForResource(editorKey), editorView.data());
         auto* navigationDock = window.findChild<QDockWidget*>("navigationDock"); QVERIFY(navigationDock);
         QVERIFY(drag(floating->tabBar(), navigationDock->mapToGlobal(navigationDock->rect().center())));
         settle(window);
-        QCOMPARE(host->resourceArea(xipsKey), Qt::LeftDockWidgetArea);
-        QCOMPARE(host->viewForResource(xipsKey), xipsView.data());
+        QCOMPARE(host->resourceArea(libraryKey), Qt::LeftDockWidgetArea);
+        QCOMPARE(host->viewForResource(libraryKey), libraryView.data());
         QCOMPARE(window.dockWidgetArea(context->leftDockWidget()), Qt::LeftDockWidgetArea);
         QVERIFY(context->leftDockWidget()->isVisible());
         QVERIFY(context->leftDockWidget()->height() >= 160);
-        QVERIFY(xipsView->height() >= 100);
+        QVERIFY(libraryView->height() >= 100);
         QCOMPARE(host->resourceArea(editorKey), Qt::RightDockWidgetArea);
         QCOMPARE(host->viewForResource(editorKey), editorView.data());
         capture(&window, prefix + "-left");
@@ -212,32 +209,32 @@ private slots:
         QCOMPARE(restored.state.ui.contextWorkspace.leftDockHeight, context->leftDockWidget()->height());
         QCOMPARE(restored.state.ui.contextWorkspace.dockSections, session.ui.contextWorkspace.dockSections);
         panels->setBottomCollapsed(true);
-        QVERIFY(detach(xipsKey));
+        QVERIFY(detach(libraryKey));
         QVERIFY(panels->isBottomCollapsed());
-        floating = qobject_cast<ElaTabWidget*>(registry->groupForPage(host->sectionWidget(xipsKey))); QVERIFY(floating);
+        floating = qobject_cast<ElaTabWidget*>(registry->groupForPage(host->sectionWidget(libraryKey))); QVERIFY(floating);
         panels->setBottomCollapsed(false); settle(window);
         const auto primaryEdge = [=] { return primaryGroup->mapToGlobal(QPoint(primaryGroup->width() - 1, primaryGroup->height() / 2)); };
         QVERIFY(drag(floating->tabBar(), primaryEdge(), {}, primaryEdge));
         settle(window);
-        QCOMPARE(host->resourceArea(xipsKey), Qt::BottomDockWidgetArea);
-        QCOMPARE(host->viewForResource(xipsKey), xipsView.data());
+        QCOMPARE(host->resourceArea(libraryKey), Qt::BottomDockWidgetArea);
+        QCOMPARE(host->viewForResource(libraryKey), libraryView.data());
         QVERIFY(primary->isVisible()); QCOMPARE(primaryGroup->currentWidget(), primaryPage);
         QVERIFY(detach(editorKey));
         floating = qobject_cast<ElaTabWidget*>(registry->groupForPage(host->sectionWidget(editorKey))); QVERIFY(floating);
-        auto* bottomTarget = registry->groupForPage(host->sectionWidget(xipsKey)); QVERIFY(bottomTarget);
+        auto* bottomTarget = registry->groupForPage(host->sectionWidget(libraryKey)); QVERIFY(bottomTarget);
         const auto bottomEdge = [=] { return bottomTarget->mapToGlobal(QPoint(bottomTarget->width() - 1, bottomTarget->height() / 2)); };
         QVERIFY(drag(floating->tabBar(), bottomEdge(), {}, bottomEdge));
         settle(window);
         QCOMPARE(host->areaResourceCount(true), 2);
         QCOMPARE(host->viewForResource(editorKey), editorView.data());
         QVERIFY(!context->dockWidget()->isVisible());
-        auto* xipsGroup = registry->groupForPage(host->sectionWidget(xipsKey));
+        auto* libraryGroup = registry->groupForPage(host->sectionWidget(libraryKey));
         auto* editorGroup = registry->groupForPage(host->sectionWidget(editorKey));
         auto* outer = qobject_cast<QSplitter*>(primaryGroup->parentWidget());
-        QVERIFY(outer && xipsGroup && editorGroup); QCOMPARE(outer->orientation(), Qt::Horizontal);
-        QCOMPARE(outer->count(), 3); QCOMPARE(xipsGroup->parentWidget(), outer); QCOMPARE(editorGroup->parentWidget(), outer);
+        QVERIFY(outer && libraryGroup && editorGroup); QCOMPARE(outer->orientation(), Qt::Horizontal);
+        QCOMPARE(outer->count(), 3); QCOMPARE(libraryGroup->parentWidget(), outer); QCOMPARE(editorGroup->parentWidget(), outer);
         const QRect primaryRect(primaryGroup->mapToGlobal(QPoint()), primaryGroup->size());
-        const QRect contextRect(xipsGroup->mapToGlobal(QPoint()), xipsGroup->size());
+        const QRect contextRect(libraryGroup->mapToGlobal(QPoint()), libraryGroup->size());
         QVERIFY(!primaryRect.intersects(contextRect));
         QCOMPARE(primaryRect.top(), contextRect.top());
         QCOMPARE(primaryRect.height(), contextRect.height());
@@ -270,7 +267,7 @@ private slots:
         QCOMPARE(outer->sizes().size(), sizes.size());
         qInfo() << "Restored split sizes" << outer->sizes() << "saved" << sizes;
         for (int i = 0; i < sizes.size(); ++i) QVERIFY(qAbs(outer->sizes()[i] - sizes[i]) <= 2);
-        QVERIFY(context->viewForResource(xipsKey)->findChild<QWidget*>("xipsBrowser"));
+        QCOMPARE(context->viewForResource(libraryKey), libraryView.data());
         capture(&window, prefix + "-restored");
         panels->setBottomCollapsed(true);
         const auto collapsedContext = context->captureState();
@@ -288,7 +285,7 @@ private slots:
         panels->setBottomCollapsed(false); settle(window);
         QVERIFY(host->bottomWidget()->isVisible());
         QCOMPARE(host->areaResourceCount(true), 2);
-        auto* restoredContextGroup = registry->groupForPage(host->sectionWidget(xipsKey)); QVERIFY(restoredContextGroup);
+        auto* restoredContextGroup = registry->groupForPage(host->sectionWidget(libraryKey)); QVERIFY(restoredContextGroup);
         const int fullHeight = primary->height();
         panels->setAnimationsEnabled(true);
         panels->setBottomCollapsed(true);
@@ -304,11 +301,11 @@ private slots:
         QVERIFY(qAbs(outer->sizes()[0] - outer->sizes()[1]) <= 2);
         // Restore a left-side session as well, retaining the Files/Design dock.
         auto leftState = session.ui.contextWorkspace;
-        for (auto& section : leftState.dockSections) if (section.resourceKey == xipsKey) { section.bottom = false; section.left = true; }
+        for (auto& section : leftState.dockSections) if (section.resourceKey == libraryKey) { section.bottom = false; section.left = true; }
         leftState.leftDockVisible = true;
         QCOMPARE(context->restoreState(leftState).restoredResources, 2);
         settle(window);
-        QCOMPARE(host->resourceArea(xipsKey), Qt::LeftDockWidgetArea);
+        QCOMPARE(host->resourceArea(libraryKey), Qt::LeftDockWidgetArea);
         QVERIFY(navigationDock->isVisible() && context->leftDockWidget()->isVisible());
         // Real rail assets at their production size, in both themes and checked states.
         for (const auto mode : {ThemeMode::Light, ThemeMode::Dark}) {
@@ -322,8 +319,8 @@ private slots:
     void railIconStates() {
         MainWindow window;
         auto* context = window.findChild<ContextWorkspaceController*>(); QVERIFY(context);
-        const QStringList ids{"rtlInsight.kernel", "rtlInsight.block", "rtlInsight.hotspot", "rtlInsight.state", "xips"};
-        const QStringList labels{"Kernel", "Module", "Hotspot", "State", "xIPs"};
+        const QStringList ids{"rtlInsight.kernel", "rtlInsight.block", "rtlInsight.hotspot", "rtlInsight.state", "pinloom"};
+        const QStringList labels{"Kernel", "Module", "Hotspot", "State", "Pinloom"};
         for (const auto mode : {ThemeMode::Light, ThemeMode::Dark}) {
             auto& theme = ApplicationThemeManager::instance();
             theme.setMode(mode); theme.applyToApplication();

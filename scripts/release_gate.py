@@ -18,9 +18,9 @@ from validation_process import infrastructure_error, run
 PRODUCT_BINARIES = ['ZeroSlack.exe','zeroslack-cli.exe','libzeroslack_core.dll',
                     'libzeroslack_semantic.dll','libzeroslack_documents.dll','ElaWidgetTools.dll','WebView2Loader.dll']
 FORMAL_FLAGS = {'BUILD_TESTING':'ON','CMAKE_BUILD_TYPE':'Release','ZEROSLACK_ENABLE_ELA':'ON',
-                'ZEROSLACK_SELF_CONTAINED_FIXTURES':'ON','ZEROSLACK_TEST_REAL_NATIVE_COMPONENTS':'ON'}
-FORMAL_DEPENDENCIES = ['SuiteApp_DIR','ZEROSLACK_XIPS_COMPONENT_DIR','ZEROSLACK_XIPS_ASSET_ADAPTER_DIR',
-                       'ZEROSLACK_TICKX_COMPONENT_DIR','ZEROSLACK_DOCUMENT_EDITORS_DIR','ZEROSLACK_WEBVIEW2_SDK_DIR']
+                'ZEROSLACK_SELF_CONTAINED_FIXTURES':'ON'}
+FORMAL_DEPENDENCIES = ['SuiteApp_DIR',
+                       'ZEROSLACK_TICKX_WIDGETS_ROOT','ZEROSLACK_DOCUMENT_EDITORS_DIR','ZEROSLACK_WEBVIEW2_SDK_DIR']
 REPOSITORY = Path(__file__).resolve().parent.parent
 # These are external delivery inputs, never C++/resource-generation exemptions.
 EXTERNAL_FILES = {'README.md','ARCHITECTURE.md','用户手册.md','packaging/ZeroSlack-PACKAGE-README.txt',
@@ -58,8 +58,6 @@ def dependency_identity(plan, policy):
     roots={key:Path(defines[key]) for key in FORMAL_DEPENDENCIES}
     roots['SuiteApp_DIR']=roots['SuiteApp_DIR'].parents[2]
     roots['fmt']=Path(defines['FETCHCONTENT_SOURCE_DIR_FMT'])
-    if defines.get('ZEROSLACK_TICKX_WIDGETS_ROOT'):
-        roots['ZEROSLACK_TICKX_WIDGETS_ROOT']=Path(defines['ZEROSLACK_TICKX_WIDGETS_ROOT'])
     result={}
     for key,root in roots.items():
         require(not Path(plan['sourceRoot']).is_relative_to(root),f'Dependency root would traverse the source workspace: {root}')
@@ -378,7 +376,7 @@ def prepare(plan_path, work, formal=False):
         proof=guard(config,work/'policy-after-build.json')
         receipt['policy']={'status':'passed','proof':str(work/'policy-after-build.json'),'sha256':digest(work/'policy-after-build.json')}
         receipt['binaries']={name:digest(build/name) for name in PRODUCT_BINARIES}
-        for required_input in ['components/xips/xips-browser.dll','components/xips-asset-adapter/xips-asset-adapter.exe','resources/document-editors/manifest.json']:
+        for required_input in ['components/tickx/wavewidgets.dll','resources/document-editors/manifest.json']:
             require((build/required_input).is_file(),f'Missing prepared native/runtime capability: {required_input}')
         receipt['packageInputs']={name:digest(path) for name,path in tree_files(build,policy)
                                  if path.suffix.lower() in {'.exe','.dll'} or name.startswith(('components/','resources/document-editors/'))}
@@ -560,8 +558,8 @@ def verify_package_sources(path,receipt):
     policy=load_policy(Path(receipt['sourceRoot'])/'test_sv/test-execution-policy.json')
     plan=read_json(external_tool_path(path,policy))
     require(plan.get('schema')=='zeroslack.package-sources/v1','Invalid first-package source plan')
-    require(set(plan.get('sources',{}))=={'native','nativeLicenses','adapter','documents'},
-            'First packaging needs explicit component, adapter, resource and component-license sources')
+    require(set(plan.get('sources',{}))=={'documents'},
+            'First packaging needs the approved document resource source')
     for name,entry in plan['sources'].items():
         root=external_tool_path(entry['root'],policy)
         proof=entry['provenance']; proof_file=external_tool_path(proof['file'],policy)
@@ -576,17 +574,15 @@ def verify_package_sources(path,receipt):
     approval=plan['componentBaseline']
     baseline_file=external_tool_path(approval['file'],policy)
     require(digest(baseline_file)==approval['sha256'],'Approved component baseline changed')
-    baseline=read_json(baseline_file);native=read_json(Path(plan['sources']['native']['root'])/'build-info.json')
-    adapter=read_json(Path(plan['sources']['adapter']['root'])/'build-info.json')
-    version=lambda value:tuple(int(x) for x in value.split('.'))
-    require(native.get('channel')=='formal' and not native.get('dirty') and not native.get('sourceDirty'),
-            'Native component must be a clean approved release')
-    require(native==baseline['native'] and adapter==baseline['adapter'],
-            'Native/adapter sources differ from their explicitly approved baseline (including version)')
+    baseline=read_json(baseline_file)
     suite=read_json(Path(receipt['buildDirectory'])/'generated/suiteapp-build.json')
-    require(version(suite['sdkVersion'])>=version(baseline['native']['suiteSdk']),'Suite SDK downgrade refused')
-    require(native['nativeSurfaceAbi']==1 and native['qt']=='6.10.2' and adapter['protocolVersion']==1
-            and adapter['qt']=='6.10.2' and adapter['buildType']=='Release','Incompatible native/independent adapter contracts')
+    version=lambda value: tuple(int(part) for part in value.split('.'))
+    require(version(suite['sdkVersion'])>=version(baseline['suiteSdkVersion']), 'Suite SDK downgrade refused')
+    wave=read_json(Path(receipt['buildDirectory'])/'components/tickx/build-info.json')
+    accepted=baseline['nativeComponents']['tickx']
+    require(wave['version']==accepted['version'] and (wave.get('revision') or wave.get('baseCommit'))==accepted['revision']
+            and wave.get('sourcePatchSha256')==accepted.get('sourcePatchSha256')
+            and wave.get('capabilities',[])==accepted.get('capabilities',[]),'Wave component differs from its approved baseline')
     documents=plan['sources']['documents']
     dependencies=read_json(receipt['dependencyManifest'])
     require(documents['files']==dependencies['ZEROSLACK_DOCUMENT_EDITORS_DIR']['files'],
@@ -618,12 +614,23 @@ def verify_tickx_payload(package, receipt):
             'Wave block component capabilities mismatch')
 
 
+def verify_retired_components(package, info, allow_extras=False):
+    require('xips' not in info.get('nativeComponents',{}) and 'assetAdapter' not in info,
+            'Retired xIPs integration in package metadata')
+    paths = ('components/xips','components/xips-asset-adapter','licenses/components/xips')
+    if allow_extras:
+        paths = ('components/xips/xips-browser.dll','components/xips/xips-browser-impl.dll',
+                 'components/xips/XipsEla.dll','components/xips-asset-adapter/xips-asset-adapter.exe',
+                 'components/xips-asset-adapter/xips-cli.exe')
+    for relative in paths:
+        require(not (Path(package)/relative).exists(), 'Retired component present: '+relative)
+
+
 def verify_assembled_payload(package,receipt):
     report=receipt.get('reuse',{})
     if not report.get('packageSources'):return
     plan=verify_package_sources(report['packageSources']['path'],receipt)
-    destinations={'native':'components/xips','nativeLicenses':'licenses/components/xips',
-                  'adapter':'components/xips-asset-adapter','documents':'resources/document-editors'}
+    destinations={'documents':'resources/document-editors'}
     policy=load_policy(Path(receipt['sourceRoot'])/'test_sv/test-execution-policy.json')
     for role,prefix in destinations.items():
         expected=plan['sources'][role]['files']
@@ -636,10 +643,7 @@ def verify_assembled_payload(package,receipt):
         for name,value in dependencies[key]['files'].items():
             if name.startswith(('bin/','plugins/')):approved[name.split('/',1)[1]]=value
     owned=read_json(Path(package)/'build-info.json')
-    native=read_json(Path(plan['sources']['native']['root'])/'build-info.json')
-    adapter=read_json(Path(plan['sources']['adapter']['root'])/'build-info.json')
-    require(owned['nativeComponents']['xips']['version']==native['version']
-            and owned['assetAdapter']['coreVersion']==adapter['coreVersion'],'Assembled component metadata mismatch')
+    verify_retired_components(package,owned)
     for name,p in tree_files(package,policy):
         if p.suffix.casefold()=='.dll' and not name.startswith('components/') and name not in receipt['binaries']:
             require(approved.get(name)==digest(p),'Unapproved packaged runtime/plugin: '+name)
@@ -840,6 +844,7 @@ def verify_package(package, origins=True, allow_extras=False):
     package=absolute(package)
     binding=read_json(package/'release-gate.json')
     info=read_json(package/'build-info.json')
+    verify_retired_components(package,info,allow_extras)
     require(info.get('channel')=='formal' and info.get('backend')=='ela','Preview/non-Ela package is not a formal suite input')
     require(binding.get('schema')=='zeroslack.package-gate/v1','Invalid package binding')
     require(digest(binding['preparation'])==binding['preparationSha256'],'Package preparation reference changed')

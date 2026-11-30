@@ -16,11 +16,11 @@ python -B scripts/release_smoke.py --package build/new-staging --output build/ne
 
 首次打包从已验收构建复制产品二进制，复用 `package-release.ps1` 的部署、许可及资源
 组装流程。`PackageSources` 是 `zeroslack.package-sources/v1` JSON，必须列出
-`native`、`nativeLicenses`、`adapter`、`welcome`、`documents` 五个独立来源；每个来源
+`documents` 文档编辑器来源；每个来源
 包含绝对 `root`、完整 `files` 散列映射和 `provenance`（原始清单的绝对 `file`、
 `sha256`、映射键路径 `keys`、可选包内 `prefix`）。来源文件和集合均与原始清单比对，
 不接受只列选中文件或新采样散列作为历史证明。`componentBaseline` 引用已批准组件组合
-记录的 `file` 和 `sha256`，核对 native/adapter 完整身份及 SDK 防降级；`distribution`
+记录的 `file` 和 `sha256`，核对已批准的 Tickx 版本、源码身份、能力和 SDK 版本下限；`distribution`
 明确为 `standalone` 或 `appsuite`。
 
 Qt/MinGW 运行库、主程序许可和模板分别来自准备记录已核验的工具链依赖及源码清单，
@@ -75,8 +75,7 @@ ZeroSlack 的同候选整包。
 
 首次打包按已验收构建和分别核准的来源组装；已有包路径则复制后重新封装交付文档、
 源码身份和校验和。两者均保留核准的组件、运行库、资源、许可和来源，不从较旧 API
-构建依赖覆盖独立部署的运行组件。0.33.5 的有效组合是 xIPs 原生 2.16.0、独立适配器 2.14.2、
-Suite SDK 1.0.2，原生组件与适配器不要求版本号相等。
+构建依赖覆盖独立部署的运行组件。0.35.24 的包内组件为 Tickx 波形编辑器。安装器可从 0.35.23 直接升级，同时清理旧资产组件及其套件索引字段。
 
 `release_smoke.py` 校验真实 GUI/CLI 版本、格式化、文档分析及原生组件，并限制 DLL、
 插件、配置和缓存路径。GUI 模式核对实际加载模块和打开的临时文档。新日志绑定当前

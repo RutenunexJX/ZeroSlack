@@ -273,8 +273,6 @@ private slots:
     window.activateWindow();
     editor->setFocus();
     QTRY_VERIFY(editor->hasFocus());
-    QSignalSpy messages(window.simulationCommands.get(),
-                        &SimulationCommandService::message);
     QTest::keyClick(editor, Qt::Key_Space, Qt::ControlModifier);
     auto *panel = window.globalControlCoordinator->panel.get();
     QTRY_VERIFY(panel->isVisible());
@@ -291,7 +289,6 @@ private slots:
     QVERIFY(message.isEmpty());
     const auto undo = editor->document()->availableUndoSteps();
     QTest::keyClick(search, Qt::Key_Return);
-    QVERIFY(messages.isEmpty());
     QVERIFY(panel->isVisible());
     QCOMPARE(editor->toPlainText(), source);
     QCOMPARE(editor->document()->availableUndoSteps(), undo);

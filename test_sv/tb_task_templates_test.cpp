@@ -15,9 +15,6 @@
 #include "usertemplateservice.h"
 #include "../src/simulation/simdock/core/questasession.h"
 #include "../src/simulation/simdock/core/workspace.h"
-#include "../src/integrations/xips/xipshdlcallbuilder.h"
-#include "../src/integrations/xips/xipscontextprovider.h"
-#include "../src/integrations/native/nativecontextview.h"
 #include "../src/simulation/simdock/ui/workbench.h"
 
 namespace {
@@ -53,125 +50,6 @@ QListWidgetItem* row(QListWidget* list, const QString& term) {
 class TbTaskTemplatesTest : public QObject {
     Q_OBJECT
 private slots:
-    void xipsPackageCalls_data() {
-        QTest::addColumn<QString>("type");
-        QTest::newRow("narrow") << QString("logic [7:0]");
-        QTest::newRow("wide") << QString("logic [79:0]");
-        QTest::newRow("signed") << QString("logic signed [64:0]");
-    }
-    void xipsPackageCalls() {
-        const auto library = qEnvironmentVariable("XIPS_TEST_HDL_DIR");
-        if (library.isEmpty()) QSKIP("Supply the actual published xIPs HDL package directory.");
-        QFETCH(QString, type);
-        QTemporaryDir dir; const auto file = dir.filePath("tb.sv");
-        XipsHdlCallRequest request;
-        for (const auto* name : {"tb_signal_package.sv", "tb_reset_package.sv", "tb_sequence_package.sv", "tb_random_package.sv"}) {
-            const auto path = QDir(library).filePath(QString::fromLatin1(name)); QFile input(path); QVERIFY(input.open(QIODevice::ReadOnly));
-            const auto content = QString::fromUtf8(input.readAll());
-            request.contents.insert(path, content); request.orderedFiles << path;
-            QVERIFY(put(QDir(report()).filePath(QString::fromLatin1(name)), content));
-        }
-        auto text = source(type);
-        text.replace("module task_tb;", "module task_tb;\ntimeunit 1ns; timeprecision 1ps;");
-        text.replace("initial begin", "  initial begin");
-        text.replace("#1;", "#1;\n// command here\nif ($realtime != 200ns) $fatal(1, \"window endpoint\");\n$display(\"HOST_XIPS_CALL_PASS\"); $finish;");
-        request.orderedFiles << file;
-        const QStringList symbols{"tb_reset_package::reset_driver::run", "tb_sequence_package::ramp_driver::run", "tb_random_package::random_driver::run", "tb_random_package::random_driver::window"};
-        for (int command = 0; command < symbols.size(); ++command) {
-            request.context = query(file, text, text.indexOf("// command here"));
-            request.contents[file] = text;
-            request.entry = {{"symbol", symbols[command]}, {"kind", "task"}, {"typeParameters", QStringList{"T"}}};
-            request.sourceFile = QDir(library).filePath(command == 0 ? "tb_reset_package.sv" : command == 1 ? "tb_sequence_package.sv" : "tb_random_package.sv");
-            request.target = command == 0 ? "release_n" : "payload"; request.clock = "timing";
-            request.rising = false; request.asserted = false;
-            const auto inspection = XipsHdlCallBuilder::inspect(request);
-            QVERIFY2(inspection.error.isEmpty(), qPrintable(symbols[command] + ": " + inspection.error));
-            const QHash<QString, QString> arguments{{"target","driver"},{"status","status"},{"cycles","3"},{"count","4"},
-                {"start_value","'0"},{"step","1"},{"minimum","'0"},{"maximum","1"},{"start_at_ps","150ns/1ps"},{"stop_at_ps","200ns/1ps"},
-                {"cancel","null"},{"rising","1'b0"},{"asserted_value","1'b0"},{"released_value","1'b1"}};
-            const auto plan = XipsHdlCallBuilder::build(request, inspection, arguments);
-            QVERIFY2(plan.error.isEmpty(), qPrintable(symbols[command] + ": " + plan.error));
-            QVERIFY(plan.text.contains("typedef type("));
-            auto expected = text; expected.replace(plan.start, plan.end-plan.start, plan.text);
-            MyCodeEditor editor; editor.setPlainText(text);
-            QTextCursor cursor(editor.document()); cursor.setPosition(plan.start); cursor.setPosition(plan.end, QTextCursor::KeepAnchor); editor.setTextCursor(cursor);
-            QString error; QVERIFY(editor.insertCompletionText(plan.text,-1,0,plan.placeholders,&error));
-            QCOMPARE(editor.toPlainText(),expected); QCOMPARE(editor.cachedDocumentText(),expected);
-            editor.undo(); QCOMPARE(editor.toPlainText(),text);
-            editor.redo(); QCOMPARE(editor.toPlainText(),expected);
-            text.replace(plan.start, plan.end-plan.start, plan.text + "\n");
-        }
-        QVERIFY(put(QDir(report()).filePath(QString::fromLatin1(QTest::currentDataTag())+"-xips-call.sv"), text));
-    }
-    void sourceBackedUserCalls() {
-        QTemporaryDir dir;
-        const auto package = dir.filePath("user_package.sv"), file = dir.filePath("tb.sv");
-        const QString library = "package user_package;\n"
-            "task automatic drive(input int count, output logic [7:0] result); result=count; endtask\n"
-            "function automatic logic [7:0] twice(input logic [7:0] value); return value*2; endfunction\n"
-            "function automatic void clear(output logic [7:0] value); value='0; endfunction\nendpackage\n";
-        auto text = source();
-        XipsHdlCallRequest request;
-        request.context = query(file, text, text.indexOf("#1;"));
-        request.sourceFile = package; request.orderedFiles = {package, file};
-        request.contents = {{package, library}, {file, text}};
-        request.entry = {{"symbol", "user_package::drive"}, {"kind", "task"}};
-        QVERIFY(XipsHdlCallBuilder::proceduralSite(request.context));
-        auto inspection = XipsHdlCallBuilder::inspect(request);
-        QVERIFY2(inspection.error.isEmpty(), qPrintable(inspection.error));
-        QCOMPARE(inspection.callable.presentation.callableArguments.size(), 2);
-        auto plan = XipsHdlCallBuilder::build(request, inspection, {{"count", "5"}, {"result", "payload"}});
-        QVERIFY2(plan.error.isEmpty(), qPrintable(plan.error));
-        QCOMPARE(plan.text, QString("user_package::drive(.count(5), .result(payload));"));
-        const auto taskCall = plan.text;
-        QCOMPARE(plan.placeholders.size(), 2);
-        QVERIFY(!XipsHdlCallBuilder::build(request, inspection, {{"count", "5"}, {"result", "7"}}).error.isEmpty());
-        request.entry = {{"symbol", "user_package::clear"}, {"kind", "function"}};
-        auto voidInspection = XipsHdlCallBuilder::inspect(request);
-        QVERIFY2(voidInspection.error.isEmpty(), qPrintable(voidInspection.error));
-        auto voidCall = XipsHdlCallBuilder::build(request, voidInspection, {{"value", "payload"}});
-        QVERIFY2(voidCall.error.isEmpty(), qPrintable(voidCall.error));
-        QCOMPARE(voidCall.text, QString("user_package::clear(.value(payload));"));
-        request.entry = {{"symbol", "user_package::drive"}, {"kind", "task"}};
-        request.context = query(file, text);
-        QVERIFY(!XipsHdlCallBuilder::inspect(request).error.isEmpty());
-        text.replace("#1;", "payload = ;");
-        request.context = query(file, text, text.indexOf("payload = ;") + 10);
-        QVERIFY(!XipsHdlCallBuilder::proceduralSite(request.context));
-        request.contents[file] = text; request.entry = {{"symbol", "user_package::twice"}, {"kind", "function"}};
-        inspection = XipsHdlCallBuilder::inspect(request);
-        QVERIFY2(inspection.error.isEmpty(), qPrintable(inspection.error));
-        QVERIFY(!inspection.callable.presentation.callableReturnsVoid);
-        plan = XipsHdlCallBuilder::build(request, inspection, {{"value", "payload"}});
-        QVERIFY2(plan.error.isEmpty(), qPrintable(plan.error));
-        QCOMPARE(plan.text, QString("user_package::twice(.value(payload))"));
-        auto output = text; output.replace(plan.start, plan.end-plan.start, plan.text);
-        const auto assignment = QStringLiteral("payload = ") + plan.text + QLatin1Char(';');
-        output.replace(assignment, taskCall + QLatin1Char('\n') + assignment
-            + QStringLiteral("\nif(payload !== 8'd10) $fatal(1, \"function result\");\n") + voidCall.text
-            + QStringLiteral("\nif(payload !== 0) $fatal(1, \"void function output\");\n$display(\"HOST_XIPS_CALL_PASS\"); $finish;"));
-        QVERIFY(put(QDir(report()).filePath("user-package.sv"), library));
-        QVERIFY(put(QDir(report()).filePath("user-call-tb.sv"), output));
-        request.entry["kind"] = "task";
-        QVERIFY(!XipsHdlCallBuilder::inspect(request).error.isEmpty());
-    }
-    void sourceAndIncludeRevisionGuards() {
-        QTemporaryDir dir;
-        const auto file=dir.filePath("tb.sv"), package=dir.filePath("user_package.sv"), header=dir.filePath("types.svh");
-        const auto text=source();
-        QVERIFY(put(package, "package user_package;\n`include \"types.svh\"\nfunction automatic value_t twice(input value_t value); return value*2; endfunction\nendpackage\n"));
-        QVERIFY(put(header, "typedef logic [7:0] value_t;\n"));
-        XipsHdlCallRequest request; request.context=query(file,text,text.indexOf("#1;"));
-        request.sourceFile=package; request.orderedFiles={package,file}; request.includeDirectories={dir.path()};
-        request.contents={{file,text}}; request.entry={{"symbol","user_package::twice"},{"kind","function"}};
-        const auto inspection=XipsHdlCallBuilder::inspect(request);
-        QVERIFY2(inspection.error.isEmpty(),qPrintable(inspection.error));
-        const auto before=QFileInfo(header).lastModified();
-        QVERIFY(put(header,"typedef logic [6:0] value_t;\n"));
-        QFile changed(header); QVERIFY(changed.open(QIODevice::ReadWrite)); QVERIFY(changed.setFileTime(before,QFileDevice::FileModificationTime)); changed.close();
-        const auto plan=XipsHdlCallBuilder::build(request,inspection,{{"value","payload"}});
-        QVERIFY(plan.error.contains("source or include changed"));
-    }
     void callableSemantics() {
         QTemporaryDir dir; const auto file=dir.filePath("tb.sv"); const auto text=source();
         install(file,text); EditorInsertPaletteService service; auto q=query(file,text);

@@ -107,7 +107,7 @@ measurements, not guarantees for arbitrary projects. True semantic changes still
 require full ordered compilation; ordinary key medians increased by 2–3 ms and
 first visible Design readiness by about 0.10 seconds.
 
-Native xIPs and SimDock workspace panels remain available without the SuiteApp SDK.
+The integrated simulation workbench runs independently of the SuiteApp SDK. Workspace templates bind directly to local HDL sources.
 
 Maintenance policy (2026-09-22): Ela is the only maintained UI version.
 Future implementation, validation and releases target the Ela-based `ZeroSlack`.
@@ -299,7 +299,7 @@ and animates the bottom panel through live editor/background layout changes. Tem
 window constraints preserve the user's preferred panel height. Context views can be
 dragged from the sidebar into floating windows, docked on the left, or placed horizontally
 beside Problems/Activity, retaining their contents and saved sizes. The hotspot view
-shows all seven roles without role checkboxes. Kernel, Module, Hotspot, State and xIPs
+shows all seven roles without role checkboxes. Kernel, Module, Hotspot and State
 use distinct vector icons; the toolbox keeps its icon matrix and hover names.
 Release 0.31.15 reduces sidebar stutter while keeping the live editor, background,
 text appearance and editing state. It preserves Ela's native sibling-window policy,

@@ -77,7 +77,7 @@ inline QIcon iconForLabel(const QString& text) {
         {"Upstream", TraceUpstream}, {"Downstream", TraceDownstream},
         {"Expand cone", ExpandCone}, {"Reload PDF", Refresh},
         {"Open path", OpenOriginal}, {"Block diagram", ModuleDiagram},
-        {"State", StateGraph}, {"Pinloom", PinloomLibrary}, {"xIPs", IpLibrary},
+        {"State", StateGraph}, {"Pinloom", PinloomLibrary},
         {"Fit", GraphFit}, {"Clear Activity", Clear},
     };
     return icon(labels.value(text, CatalogSize));
@@ -106,7 +106,6 @@ inline Kind providerKind(const QString& id) {
     if (id == "rtlInsight.hotspot") return SignalHeatmap;
     if (id == "rtlInsight.state") return StateGraph;
     if (id == "liveInsights") return Activity;
-    if (id == "xips") return IpLibrary;
     if (id == "simdock") return SimulationSettings;
     if (id == "pinloom") return PinloomLibrary;
     return Information;

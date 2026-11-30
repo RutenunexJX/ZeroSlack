@@ -4,8 +4,6 @@ param(
     [string]$OutputDirectory = '',
     [string]$QtDirectory = 'E:/QT6/6.10.2/mingw_64',
     [string]$CompilerDirectory = 'E:/QT6/Tools/mingw1310_64',
-    [string]$XipsPackageDirectory = '',
-    [string]$XipsAssetAdapterDirectory = '',
     [string]$DocumentEditorDirectory = '',
     [string]$PreparationPlan = '',
     [string]$PreparationEvidence = '',
@@ -20,7 +18,7 @@ $PreparationPlan = Resolve-ZeroSlackReleasePath $PreparationPlan
 $PreparationEvidence = Resolve-ZeroSlackReleasePath $PreparationEvidence
 $BuildDirectory = Resolve-ZeroSlackReleasePath $BuildDirectory
 $OutputDirectory = Resolve-ZeroSlackReleasePath $OutputDirectory
-foreach ($parameter in @('QtDirectory','CompilerDirectory','XipsPackageDirectory','XipsAssetAdapterDirectory','DocumentEditorDirectory')) {
+foreach ($parameter in @('QtDirectory','CompilerDirectory','DocumentEditorDirectory')) {
     Set-Variable -Name $parameter -Value (Resolve-ZeroSlackReleasePath (Get-Variable -Name $parameter -ValueOnly))
 }
 $assemblySources = $null
@@ -42,8 +40,7 @@ Invoke-ZeroSlackGate $python $arguments
 $preparation = Get-Content -LiteralPath $PreparationEvidence -Raw | ConvertFrom-Json
 if ($preparation.schema -eq 'zeroslack.release-reuse/v1') {
     if (-not $OutputDirectory) { throw 'Reused candidates require an explicit new staging directory.' }
-    if ($PreparationPlan -or $PSBoundParameters.ContainsKey('BuildDirectory') -or $XipsPackageDirectory -or
-        $XipsAssetAdapterDirectory -or $DocumentEditorDirectory) {
+    if ($PreparationPlan -or $PSBoundParameters.ContainsKey('BuildDirectory') -or $DocumentEditorDirectory) {
         throw 'Reuse staging accepts only the verified candidate and retained package; input overrides require new evidence.'
     }
     $original = Get-Content -LiteralPath $preparation.preparation -Raw | ConvertFrom-Json
@@ -61,8 +58,6 @@ if ($preparation.schema -eq 'zeroslack.release-reuse/v1') {
     if (-not $preparation.packageSources) { throw 'First packaging requires a verified PackageSources plan.' }
     $assemblySources = Get-Content -LiteralPath $preparation.packageSources.path -Raw | ConvertFrom-Json
     $preparation = $original
-    $XipsPackageDirectory = $assemblySources.sources.native.root
-    $XipsAssetAdapterDirectory = $assemblySources.sources.adapter.root
     $DocumentEditorDirectory = $assemblySources.sources.documents.root
 }
 $gitExecutable = $preparation.tools.git.path
@@ -77,8 +72,6 @@ if ([IO.Path]::GetFullPath($QtDirectory) -ne [IO.Path]::GetFullPath($preparation
     throw 'Packaging toolchain differs from the prepared candidate.'
 }
 foreach ($override in @(
-    @{ value=$XipsPackageDirectory; expected=(Join-Path $preparation.buildDirectory 'components/xips') },
-    @{ value=$XipsAssetAdapterDirectory; expected=(Join-Path $preparation.buildDirectory 'components/xips-asset-adapter') },
     @{ value=$DocumentEditorDirectory; expected=(Join-Path $preparation.buildDirectory 'resources/document-editors') }
 )) {
     if (-not $assemblySources -and $override.value -and [IO.Path]::GetFullPath($override.value) -ne [IO.Path]::GetFullPath($override.expected)) {
@@ -131,99 +124,12 @@ New-Item -ItemType Directory -Path $outputRoot | Out-Null
 foreach ($name in $binaries) { Copy-Item -LiteralPath (Join-Path $buildRoot $name) -Destination $outputRoot }
 $deployTargets = @($binaries | ForEach-Object { Join-Path $outputRoot $_ })
 $nativeComponents = [ordered]@{}
-$nativeHostRuntimeFiles = @()
-$nativeHostPluginFiles = @()
-function Join-NativeRuntimePath([string]$Root, [string]$Relative) {
+function Join-PackageRelativePath([string]$Root, [string]$Relative) {
     if ([string]::IsNullOrWhiteSpace($Relative) -or [IO.Path]::IsPathRooted($Relative) -or
         $Relative -match '(^|[\\/])\.\.([\\/]|$)' -or $Relative.Contains(':')) {
         throw "Invalid native runtime path: $Relative"
     }
     return Join-Path $Root $Relative
-}
-foreach ($component in @(
-    @{ id='xips'; package=$XipsPackageDirectory; setting='ZEROSLACK_XIPS_COMPONENT_DIR'; files=@('xips-browser.dll','xips-browser-impl.dll','XipsEla.dll') }
-)) {
-    $configured = $cache | Where-Object { $_ -match "^$($component.setting):[^=]+=(.+)$" }
-    $componentRoot = if ($component.package) {
-        (Resolve-Path -LiteralPath $component.package).Path
-    } else { Join-Path $buildRoot "components/$($component.id)" }
-    if (-not (Test-Path -LiteralPath $componentRoot -PathType Container)) {
-        if ($configured) { throw "Configured native component is missing: $componentRoot" }
-        continue
-    }
-    $componentFiles = @($component.files)
-    $runtimeManifestPath = Join-Path $componentRoot 'xips-native-runtime.json'
-    $runtimeManifest = $null
-    if (Test-Path -LiteralPath $runtimeManifestPath -PathType Leaf) {
-        $runtimeManifest = Get-Content -LiteralPath $runtimeManifestPath -Raw | ConvertFrom-Json
-        if ($runtimeManifest.schema -ne 'xips.native-deployment/v1' -or
-            $runtimeManifest.nativeSurfaceAbi -ne 1 -or $runtimeManifest.qt -ne '6.10.2') {
-            throw 'The xIPs runtime manifest is incompatible with this host.'
-        }
-        $componentFiles = @($componentFiles + @($runtimeManifest.componentFiles) | Select-Object -Unique)
-        $nativeHostRuntimeFiles += @($runtimeManifest.additionalHostRuntimeFiles)
-        $nativeHostPluginFiles += @($runtimeManifest.hostPluginFiles)
-    }
-    $componentTarget = Join-Path $outputRoot "components/$($component.id)"
-    New-Item -ItemType Directory -Path $componentTarget | Out-Null
-    foreach ($name in $componentFiles) {
-        $source = Join-NativeRuntimePath $componentRoot $name
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing native runtime: $source" }
-        $target = Join-NativeRuntimePath $componentTarget $name
-        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-        Copy-Item -LiteralPath $source -Destination $target
-        if ($name.EndsWith('.dll')) { $deployTargets += $target }
-    }
-    $componentInfo = $null
-    $infoPath = Join-Path $componentRoot 'build-info.json'
-    if (Test-Path -LiteralPath $infoPath -PathType Leaf) {
-        $componentInfo = Get-Content -LiteralPath $infoPath -Raw | ConvertFrom-Json
-        if ($Formal -and ($componentInfo.channel -ne 'formal' -or $componentInfo.dirty -or $componentInfo.sourceDirty)) {
-            throw "Native component package is not a clean formal release: $componentRoot"
-        }
-        Copy-Item -LiteralPath $infoPath -Destination $componentTarget
-    } elseif ($Formal -and $component.package) {
-        throw "Native component package has no build-info.json: $componentRoot"
-    }
-    foreach ($name in @('xips-capabilities.json')) {
-        $path = Join-Path $componentRoot $name
-        if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path -Destination $componentTarget }
-    }
-    $componentNotices = Join-Path $outputRoot "licenses/components/$($component.id)"
-    if ($assemblySources) {
-        New-Item -ItemType Directory -Path (Split-Path -Parent $componentNotices) -Force | Out-Null
-        Copy-Item -LiteralPath $assemblySources.sources.nativeLicenses.root -Destination $componentNotices -Recurse
-    }
-    foreach ($name in @('licenses', 'vendor', 'THIRD-PARTY-NOTICES.md')) {
-        $path = Join-Path $componentRoot $name
-        if (Test-Path -LiteralPath $path) {
-            New-Item -ItemType Directory -Path $componentNotices -Force | Out-Null
-            if ($name -eq 'licenses') {
-                Get-ChildItem -LiteralPath $path | ForEach-Object {
-                    Copy-Item -LiteralPath $_.FullName -Destination $componentNotices -Recurse
-                }
-            } else { Copy-Item -LiteralPath $path -Destination $componentNotices -Recurse }
-        }
-    }
-    # An already packaged component stores notices under the package owner.
-    # Preserve its matching notices without consulting a newer standalone app.
-    $parentNotices = Join-Path (Split-Path -Parent (Split-Path -Parent $componentRoot)) "licenses/components/$($component.id)"
-    if (-not (Test-Path -LiteralPath $componentNotices) -and (Test-Path -LiteralPath $parentNotices)) {
-        New-Item -ItemType Directory -Path (Split-Path -Parent $componentNotices) -Force | Out-Null
-        Copy-Item -LiteralPath $parentNotices -Destination $componentNotices -Recurse
-    }
-    if ($runtimeManifest) {
-        foreach ($name in @($runtimeManifest.helperLicenseFiles)) {
-            $relative = $name -replace '^licenses[\\/]', ''
-            $notice = Join-NativeRuntimePath $componentNotices $relative
-            if (-not (Test-Path -LiteralPath $notice -PathType Leaf)) { throw "Missing native helper notice: $notice" }
-        }
-    }
-    $nativeComponents[$component.id] = [ordered]@{
-        directory="components/$($component.id)"; files=$componentFiles
-        version=$(if ($componentInfo) { $componentInfo.version } else { $null })
-        revision=$(if ($componentInfo.revision) { $componentInfo.revision } elseif ($componentInfo.sourceCommit) { $componentInfo.sourceCommit } else { $null })
-    }
 }
 # Wave blocks load the accepted Tickx memory editor from the application directory.
 $tickxRoot = Join-Path $buildRoot 'components/tickx'
@@ -250,48 +156,6 @@ $nativeComponents['tickx'] = [ordered]@{
 $deployTargets += @(Join-Path $tickxTarget 'wavewidgets.dll')
 $deployTargets += @(Join-Path $tickxTarget 'WaveWorkbenchEla.dll')
 
-# Keep the asset adapter in its own process/runtime; its Qt DLLs are not host DLLs.
-$adapterRoot = if ($XipsAssetAdapterDirectory) {
-    (Resolve-Path -LiteralPath $XipsAssetAdapterDirectory).Path
-} else { Join-Path $buildRoot 'components/xips-asset-adapter' }
-$assetAdapter = $null
-if (-not (Test-Path -LiteralPath $adapterRoot -PathType Container)) {
-    if ($Formal) { throw 'The formal package requires the independent xIPs asset adapter runtime.' }
-} else {
-    $adapterInfo = Get-Content -LiteralPath (Join-Path $adapterRoot 'build-info.json') -Raw | ConvertFrom-Json
-    if ($adapterInfo.schema -ne 'xips.asset-adapter.build/v1' -or $adapterInfo.protocolVersion -ne 1 -or
-        $adapterInfo.buildType -ne 'Release' -or $adapterInfo.qt -ne '6.10.2' -or
-        (-not $assemblySources -and ($adapterInfo.coreVersion -ne $nativeComponents.xips.version -or
-        $adapterInfo.coreCommit -ne $nativeComponents.xips.revision))) {
-        throw 'The asset adapter identity does not match the native xIPs component.'
-    }
-    foreach ($entry in @(
-        @{ name='xips-asset-adapter.exe'; hash=$adapterInfo.executableSha256 },
-        @{ name='ADAPTER-PROTOCOL.json'; hash=$adapterInfo.protocolSha256 }
-    )) {
-        if ((Get-FileHash -LiteralPath (Join-Path $adapterRoot $entry.name)).Hash.ToLowerInvariant() -ne $entry.hash) {
-            throw "Asset adapter identity mismatch: $($entry.name)"
-        }
-    }
-    $adapterFiles = @('xips-asset-adapter.exe','xips-cli.exe','Qt6Core.dll','Qt6Sql.dll',
-        'libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll','sqldrivers/qsqlite.dll',
-        'qt.conf','build-info.json','ADAPTER-PROTOCOL.json','README.txt','LICENSE','NOTICE',
-        'licenses/ADAPTER-NOTICE.txt','licenses/GCC-COPYING.RUNTIME.txt','licenses/GCC-COPYING3.LIB.txt',
-        'licenses/GCC-COPYING3.txt','licenses/MinGW-w64-COPYING.txt','licenses/Qt-LGPLv3.txt',
-        'licenses/winpthreads-COPYING.txt')
-    $adapterTarget = Join-Path $outputRoot 'components/xips-asset-adapter'
-    foreach ($name in $adapterFiles) {
-        $source = Join-NativeRuntimePath $adapterRoot $name
-        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing asset adapter runtime: $name" }
-        $target = Join-NativeRuntimePath $adapterTarget $name
-        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-        Copy-Item -LiteralPath $source -Destination $target
-    }
-    $assetAdapter = [ordered]@{ directory='components/xips-asset-adapter'; files=$adapterFiles;
-        artifactId=$adapterInfo.artifactId; protocolVersion=$adapterInfo.protocolVersion;
-        coreVersion=$adapterInfo.coreVersion; coreCommit=$adapterInfo.coreCommit;
-        adapterSourceSha256=$adapterInfo.adapterSourceSha256; executableSha256=$adapterInfo.executableSha256 }
-}
 $integratedSimDock = Get-Content -LiteralPath (Join-Path $buildRoot 'simdock-source.json') -Raw | ConvertFrom-Json
 if ($integratedSimDock.version -ne '0.6.1' -or $integratedSimDock.commit -ne 'e1747735735f0e50e06587d729784546efba56eb' -or $integratedSimDock.owner -ne 'zeroslack_core') {
     throw 'Integrated SimDock source provenance does not match the reviewed boundary.'
@@ -300,24 +164,6 @@ Copy-Item -LiteralPath (Join-Path $buildRoot 'simdock-source.json') -Destination
 & (Join-Path $QtDirectory 'bin/windeployqt.exe') --release --no-translations --no-compiler-runtime `
     --no-system-d3d-compiler --no-opengl-sw --dir $outputRoot @deployTargets
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed: $LASTEXITCODE" }
-foreach ($name in @($nativeHostRuntimeFiles | Select-Object -Unique)) {
-    $source = Join-NativeRuntimePath (Join-Path $QtDirectory 'bin') $name
-    $target = Join-NativeRuntimePath $outputRoot $name
-    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-    Copy-Item -LiteralPath $source -Destination $target -Force
-}
-foreach ($name in @($nativeHostPluginFiles | Select-Object -Unique)) {
-    $source = Join-NativeRuntimePath (Join-Path $QtDirectory 'plugins') $name
-    $target = Join-NativeRuntimePath $outputRoot $name
-    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-    Copy-Item -LiteralPath $source -Destination $target -Force
-}
-if ($nativeComponents.Contains('xips')) {
-    $sqlDrivers = Join-Path $outputRoot 'sqldrivers'
-    New-Item -ItemType Directory -Path $sqlDrivers -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $QtDirectory 'bin/Qt6Sql.dll') -Destination $outputRoot -Force
-    Copy-Item -LiteralPath (Join-Path $QtDirectory 'plugins/sqldrivers/qsqlite.dll') -Destination $sqlDrivers -Force
-}
 foreach ($name in @('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll')) {
     Copy-Item -LiteralPath (Join-Path $CompilerDirectory "bin/$name") -Destination $outputRoot
 }
@@ -385,7 +231,7 @@ foreach ($name in @('WebView2Loader.dll')) {
 }
 foreach ($entry in $editorManifest.files.PSObject.Properties) {
     if ($entry.Name -match '(?i)(^|/)(blocks|modified-blocksuite)(/|$)|blocksuite') { throw 'Rebuild document resources without the retired BlockSuite editor.' }
-    $resource = Join-NativeRuntimePath $editorSource $entry.Name
+    $resource = Join-PackageRelativePath $editorSource $entry.Name
     if ((Get-FileHash -LiteralPath $resource -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.Value) {
         throw "Document editor checksum mismatch: $($entry.Name)"
     }
@@ -419,7 +265,6 @@ if ($Formal -and -not $dirty) {
 }
 [ordered]@{ version=$version; revision=$revision; branch=$branch; dirty=$dirty; channel=$channel;
     releaseTag=$releaseTag; backend='ela'; qt='6.10.2'; nativeComponents=$nativeComponents;
-    assetAdapter=$assetAdapter;
     sourceStatusIncludesSubmodules=$false;
     preparationEvidenceSha256=(Get-FileHash -LiteralPath $PreparationEvidence -Algorithm SHA256).Hash.ToLowerInvariant();
     documentEditors=[ordered]@{ format='zeroslack.document-editors'; version=1; directory='resources/document-editors';

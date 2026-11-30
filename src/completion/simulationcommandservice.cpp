@@ -1,6 +1,4 @@
 #include "simulationcommandservice.h"
-#include "../integrations/native/nativecontextview.h"
-#include "../integrations/xips/xipscontextprovider.h"
 #include "editorsemanticcontextservice.h"
 #include "mycodeeditor.h"
 #include "shareddocument.h"
@@ -8,53 +6,17 @@
 #include "templatemanagerdialog.h"
 #include "usertemplateservice.h"
 #include "workspacemanager.h"
-#include "xipsassetsyncdialog.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
-#include <QJsonDocument>
 #include <QSaveFile>
 #include <QTemporaryDir>
 
 SimulationCommandService::SimulationCommandService(TabManager *t, WorkspaceManager *w, QWidget *parent)
     : QObject(parent), tabs(t), workspaces(w), owner(parent)
 {
-    const auto changed = [this]
-    {
-        if (nativeView && !nativeView->property("nativeComponentRetired").toBool())
-            nativeView->setWorkspace(workspaces->getWorkspacePath());
-    };
-    connect(w, &WorkspaceManager::workspaceActivated, this, changed);
-    connect(w, &WorkspaceManager::workspaceClosed, this, changed);
 }
-NativeContextView *SimulationCommandService::view(QWidget *parent)
-{
-    if (!nativeView || nativeView->property("nativeComponentRetired").toBool())
-    {
-        nativeView = new NativeContextView(owner);
-        nativeView->hide();
-        auto *bridge = new XipsHostBridge(tabs, workspaces, nativeView);
-        nativeView->setHostBridge(bridge);
-        XipsContextProvider provider(tabs, workspaces);
-        nativeView->activate(
-            provider.activationResource(workspaces ? workspaces->getWorkspacePath() : QString()));
-    }
-    if (parent && nativeView->parentWidget() != parent)
-        nativeView->setParent(parent);
-    return nativeView;
-}
-bool SimulationCommandService::canClose(QString *error) const
-{
-    if (owner)
-        for (auto *dialog : owner->findChildren<XipsAssetSyncDialog *>())
-            if (dialog->isBusy())
-            {
-                if (error)
-                    *error = "Wait for the asset operation, or request cancellation in Update in xIPs.";
-                return false;
-            }
-    return !nativeView || nativeView->canClose(error);
-}
+
 SimulationCommandRequest SimulationCommandService::currentRequest() const
 {
     SimulationCommandRequest request;
@@ -104,7 +66,6 @@ QString SimulationCommandService::materializeSupport(const QString &workspace, c
                                                   "tb_reset_package.sv",
                                                   "tb_sequence_package.sv",
                                                   "tb_random_package.sv",
-                                                  "xips-commands.json",
                                                   "LICENSE",
                                                   "NOTICE",
                                                   "THIRD-PARTY-NOTICES.md"};
@@ -167,61 +128,6 @@ void SimulationCommandService::manage()
     auto *dialog = new TemplateManagerDialog(UserTemplateService::getInstance(), currentRequest(),
                                              workspaces ? workspaces->getWorkspacePath() : QString(), owner);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->openAssets = [this]
-    {
-        if (showBrowser)
-            showBrowser();
-    };
-    dialog->publishAssets =
-        [this, dialog](const QString &kind, const QString &name, const QStringList &selected)
-    {
-        const auto workspace = workspaces ? workspaces->getWorkspacePath() : QString();
-        if (workspace.isEmpty())
-        {
-            emit message("Open a workspace before saving an asset.");
-            return;
-        }
-        auto files = selected;
-        if (files.isEmpty() && (kind == "driver" || kind == "print"))
-        {
-            const auto error = materializeSupport(workspace, kind, &files);
-            if (!error.isEmpty())
-            {
-                emit message(error);
-                return;
-            }
-            dialog->setPackageInputs(files);
-            if (kind == "driver" && !files.isEmpty())
-                for (const auto *extra :
-                     {"xips-commands.json", "LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md"})
-                    files << QDir(QFileInfo(files.first()).absolutePath()).filePath(extra);
-        }
-        if (files.isEmpty())
-        {
-            emit message("This template has no reusable package inputs.");
-            return;
-        }
-        const auto library = nativeView ? nativeView->saveState().value("library").toString()
-                                        : qEnvironmentVariable("XIPS_LIBRARY");
-        auto *sync = new XipsAssetSyncDialog(workspace, files, name, library, dialog);
-        sync->setAttribute(Qt::WA_DeleteOnClose);
-        sync->currentContext = [this] { return currentRequest(); };
-        if (workspaces)
-        {
-            connect(workspaces, &WorkspaceManager::workspaceActivated, sync, &XipsAssetSyncDialog::reject);
-            connect(workspaces, &WorkspaceManager::workspaceClosed, sync, &XipsAssetSyncDialog::reject);
-            connect(sync, &XipsAssetSyncDialog::referenceChanged, workspaces,
-                    &WorkspaceManager::refreshWorkspaceFiles);
-        }
-        connect(sync, &QDialog::finished, dialog, [dialog] { dialog->refreshAssets(); });
-        connect(sync, &XipsAssetSyncDialog::referenceChanged, this,
-                [this]
-                {
-                    if (nativeView && nativeView->isReady())
-                        QMetaObject::invokeMethod(nativeView->component(), "refresh");
-                });
-        sync->show();
-    };
     if (workspaces)
     {
         connect(workspaces, &WorkspaceManager::workspaceActivated, dialog, &QDialog::reject);

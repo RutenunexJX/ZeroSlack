@@ -72,7 +72,6 @@ bool waitForContextIdle(MainWindow& window, ContextWorkspaceController& controll
             QObject::connect(watcher, &QObject::destroyed, &loop, [&, watcher] { observed.remove(watcher); });
         }
     };
-    // The frozen xIPs component clears its busy state in watcher completion handlers.
     // Observe after those handlers; a follow-on detail load shares this deadline.
     observe();
     timeout.start(int(deadline.remainingTime()));

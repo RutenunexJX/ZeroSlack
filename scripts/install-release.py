@@ -83,10 +83,26 @@ def updated_suite_manifest(manifest,info,installed_version):
     require(item['version']==installed_version,'Suite index does not match old package')
     for key,value in info.items():
         if key in item or key in {'preparationEvidenceSha256','suiteGuiProvider','suiteCliClient'}:item[key]=value
-    if 'welcomeResources' not in info:
-        item.pop('welcomeResources',None)
+    for retired in ('welcomeResources','assetAdapter'):
+        if retired not in info:
+            item.pop(retired,None)
     updated['generatedUtc']=stamp()
     return updated
+
+
+def verify_upgrade(old, new):
+    def version(value):
+        return tuple(int(part) for part in value.split('.'))
+    require('xips' not in new['nativeComponents'] and 'assetAdapter' not in new,'Retired xIPs components in candidate')
+    require(version(new['suiteSdkVersion'])>=version(old['suiteSdkVersion']),'SDK downgrade refused')
+    for component, prior in old.get('nativeComponents',{}).items():
+        if component == 'xips':
+            continue
+        current = new['nativeComponents'].get(component)
+        require(current and version(current['version'])>=version(prior['version']),'Native component downgrade: '+component)
+        if current['version']==prior['version']:
+            require(current.get('revision')==prior.get('revision') and current.get('sourcePatchSha256')==prior.get('sourcePatchSha256')
+                    and current.get('capabilities',[])==prior.get('capabilities',[]),'Native component identity changed: '+component)
 
 
 def install(package,suite,backup,work,smoke,post_verify=None,checkpoint=None):
@@ -107,11 +123,7 @@ def install(package,suite,backup,work,smoke,post_verify=None,checkpoint=None):
     require(not set(extras)&set(expected),'Candidate would overwrite an unknown/user file')
     require(not any(n.startswith(('.zeroslack/','profile/','user-data/')) for n in expected),'Package claims user data')
     oldinfo=read_json(target/'build-info.json');info=read_json(package/'build-info.json')
-    def version(v):return tuple(int(x) for x in v.split('.'))
-    require(version(info['nativeComponents']['xips']['version'])>=version(oldinfo['nativeComponents']['xips']['version']),
-            'Native component downgrade refused')
-    require(info['assetAdapter']['coreVersion']==oldinfo['assetAdapter']['coreVersion'],'Pinned independent adapter changed')
-    require(version(info['suiteSdkVersion'])>=version(oldinfo['suiteSdkVersion']),'SDK downgrade refused')
+    verify_upgrade(oldinfo,info)
     indexes={name:(suite/name).read_bytes() for name in ['suite-manifest.json','SHA256SUMS.txt']}
     manifest=json.loads(indexes['suite-manifest.json'].decode('utf-8-sig'))
     updated=updated_suite_manifest(manifest,info,oldinfo['version'])

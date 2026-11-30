@@ -203,7 +203,6 @@ int main(int argc, char** argv) {
     qputenv("ZEROSLACK_SESSION_STORAGE_PATH", profile.filePath("sessions.ini").toUtf8());
     qputenv("ZEROSLACK_EDITING_TIME_STORAGE_PATH", profile.filePath("editing-time.json").toUtf8());
     qputenv("ZEROSLACK_SIMULATION_CACHE_ROOT", profile.filePath("simulation").toUtf8());
-    qputenv("XIPS_LIBRARY", profile.filePath("library").toUtf8());
     auto& theme = ApplicationThemeManager::instance();
     if (!initializeUiStyleForTest()) return 4;
     theme.setMode(ThemeMode::Light); theme.applyToApplication();

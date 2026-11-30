@@ -26,7 +26,6 @@ private slots:
         qputenv("ZEROSLACK_SESSION_STORAGE_PATH",profile.filePath("sessions.ini").toUtf8());
         qputenv("ZEROSLACK_EDITING_TIME_STORAGE_PATH",profile.filePath("editing-time.json").toUtf8());
         qputenv("ZEROSLACK_SIMULATION_CACHE_ROOT",profile.filePath("simulation").toUtf8());
-        qputenv("XIPS_LIBRARY",profile.filePath("library").toUtf8());
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         auto& theme=ApplicationThemeManager::instance();QVERIFY(initializeUiStyleForTest());
         theme.setMode(ThemeMode::Light);theme.setAnimationsEnabled(true);theme.applyToApplication();

@@ -383,7 +383,7 @@ void runCatalogAndPanelRegression(const QString& path)
                 && containsName(name);
         });
     };
-    expect("preloaded xIPs catalog settles before workspace transition",
+    expect("workspace transition guard finishes",
            waitUntil([&] { return window.simulationCommands->canClose(nullptr); }));
     expect("opening workspace A refreshes its catalog",
            sessions && sessions->openWorkspace(root.filePath("a")) && ready("catalog_a"));
