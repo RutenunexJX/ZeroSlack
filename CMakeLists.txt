@@ -390,6 +390,7 @@ set(ZEROSLACK_CORE_SOURCES
     src/editor/formattercursoranchor.cpp
     src/settings/settingscenterschema.cpp
     src/settings/settingscenterpanel.cpp
+    src/settings/settingscenterpages.cpp
     src/settings/settingsdialog.cpp
     src/settings/settingscenterservice.cpp
     src/editor/ghostannotationservice.cpp

@@ -375,16 +375,21 @@ SettingsCenterSaveResult SettingsCenterService::saveGlobal(
         return result;
     }
 
+    const auto& legacy = SettingsCenterSchema::legacyShortcuts();
+    QVariantMap valuesToSave = values;
+    valuesToSave.remove(legacy.id);
+    if (settings->contains(legacy.storageKey))
+        valuesToSave.insert(legacy.id, settings->value(legacy.storageKey));
     SettingsCenterLayerValidation validation =
         SettingsCenterSchema::validateLayer(
-            values,
+            valuesToSave,
             SettingsCenterScope::Global);
     result.normalizedValues = validation.values;
     result.issues.append(validation.issues);
 
     for (const SettingsCenterFieldDescriptor& descriptor :
          SettingsCenterSchema::fields()) {
-        if (!descriptor.globalAllowed)
+        if (!descriptor.globalAllowed || descriptor.id == legacy.id)
             continue;
         if (result.normalizedValues.contains(descriptor.id)) {
             settings->setValue(
@@ -471,9 +476,14 @@ SettingsCenterSaveResult SettingsCenterService::saveWorkspace(
         return result;
     }
 
+    const auto& legacy = SettingsCenterSchema::legacyShortcuts();
+    QVariantMap valuesToSave = values;
+    valuesToSave.remove(legacy.id);
+    if (existing.object.value(QStringLiteral("values")).toObject().contains(legacy.id))
+        valuesToSave.insert(legacy.id, existing.object.value(QStringLiteral("values")).toObject().value(legacy.id).toVariant());
     SettingsCenterLayerValidation validation =
         SettingsCenterSchema::validateLayer(
-            values,
+            valuesToSave,
             SettingsCenterScope::Workspace);
     result.normalizedValues = validation.values;
     result.issues.append(validation.issues);
@@ -483,13 +493,13 @@ SettingsCenterSaveResult SettingsCenterService::saveWorkspace(
         root.value(QStringLiteral("values")).toObject();
     for (const SettingsCenterFieldDescriptor& descriptor :
          SettingsCenterSchema::fields()) {
-        if (descriptor.workspaceAllowed)
+        if (descriptor.workspaceAllowed && descriptor.id != legacy.id)
             storedValues.remove(descriptor.id);
     }
     const QJsonObject normalized =
         valuesObject(result.normalizedValues);
     for (auto it = normalized.begin(); it != normalized.end(); ++it)
-        storedValues.insert(it.key(), it.value());
+        if (it.key() != legacy.id) storedValues.insert(it.key(), it.value());
 
     root.insert(QStringLiteral("schema"),
                 QString::fromLatin1(kSchema));

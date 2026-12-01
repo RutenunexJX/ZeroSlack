@@ -1,3 +1,4 @@
+#include <QTabBar>
 #include "applicationthememanager.h"
 #include "testuistyle.h"
 #include "insightvisualstyle.h"
@@ -581,18 +582,12 @@ private slots:
     void realSettingsAndNavigation() {
         SettingsCenterService service;
         SettingsCenterPanel panel(&service);
-        panel.resize(820, 640); panel.show(); panel.selectCategory("analysis"); settle();
+        panel.resize(820, 640); panel.show(); panel.selectCategory("editor"); panel.findChild<QTabBar*>("settingsEditorSections")->setCurrentIndex(3); settle();
         auto* enabled = qobject_cast<QCheckBox*>(panel.fieldEditor("analysis.enabled"));
         QVERIFY(enabled); QVERIFY(enabled->inherits("ElaCheckBox"));
-        auto* overrideCheck = panel.findChild<QCheckBox*>(
-            SettingsCenterPanel::fieldOverrideObjectName("analysis.enabled"));
-        QVERIFY(overrideCheck);
-        if (!enabled->isEnabled()) {
-            overrideCheck->setFocus(); QTest::keyClick(overrideCheck, Qt::Key_Space); settle();
-        }
         QVERIFY(enabled->isEnabled());
-        auto* apply = panel.findChild<QPushButton*>("settingsCenterApplyButton");
-        auto* revert = panel.findChild<QPushButton*>("settingsCenterRevertButton");
+        auto* apply = panel.findChild<QPushButton*>("settingsCenterApply.analysis");
+        auto* revert = panel.findChild<QPushButton*>("settingsCenterRevert.analysis");
         QVERIFY(apply && revert); QVERIFY(apply->inherits("ElaPushButton"));
         const bool initial = enabled->isChecked();
         enabled->setFocus(); QTest::keyClick(enabled, Qt::Key_Space); settle();

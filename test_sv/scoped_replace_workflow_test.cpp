@@ -10,6 +10,8 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDockWidget>
 #include <QFile>
 #include <QLineEdit>
@@ -683,6 +685,77 @@ void checkHiddenDockDoesNotExpandOrStealFocus()
     window.hide();
 }
 
+void checkPreviewInputs()
+{
+    QTemporaryDir directory;
+    const QString file = directory.filePath("inputs.sv");
+    const QString original = "module sample;\n  logic target, other;\nendmodule\n";
+    expect("preview input fixture", directory.isValid() && writeUtf8File(file, original));
+    const auto disk = [&] {
+        QFile input(file);
+        return input.open(QIODevice::ReadOnly) ? QString::fromUtf8(input.readAll()) : QString();
+    };
+    MemoryDocuments documents;
+    documents.open(file, 17, original);
+    SearchService service(nullptr);
+    ScopedReplaceWorkflow workflow(&documents);
+    ScopedSearchPanel panel(&service);
+    ScopedSearchPanelContext context;
+    context.documents = {SearchDocumentSnapshot{file, original, nullptr, 17}};
+    context.workspaceDocuments = context.documents;
+    context.workspaceDocumentsSpecified = true;
+    context.activeFileName = file;
+    panel.setSearchContext(context);
+    panel.setReplaceWorkflow(&workflow);
+    panel.setScope(ScopedSearchScope::Workspace);
+    panel.setQueryText("target");
+    panel.setReplacementText("renamed");
+    const auto prepare = [&] {
+        panel.refresh();
+        panel.previewButton()->click();
+        expect("preview can be applied before changing its inputs", workflow.hasPendingPreview()
+               && panel.applyButton()->isEnabled() && !panel.diffView()->toPlainText().isEmpty());
+    };
+    const auto invalidated = [&](const char* label, bool invalidatesMatches) {
+        panel.confirmReplace();
+        if (invalidatesMatches) panel.buildReplacePreview();
+        expect(label, !workflow.hasPendingPreview() && !panel.applyButton()->isEnabled()
+               && panel.diffView()->toPlainText().isEmpty() && documents.applyCalls == 0
+               && disk() == original && documents.text(file) == original);
+    };
+    prepare();
+    panel.queryEditor()->selectAll();
+    panel.queryEditor()->insert("other");
+    invalidated("typing without Enter invalidates Apply and the old search matches", true);
+    for (const auto& name : {"scopedSearchCaseSensitiveCheck", "scopedSearchWholeWordCheck",
+                              "scopedSearchSemanticCheck"}) {
+        prepare();
+        auto* option = panel.findChild<QCheckBox*>(name);
+        if (option) option->toggle();
+        invalidated(name, true);
+    }
+    prepare();
+    panel.setScope(ScopedSearchScope::File);
+    invalidated("scope invalidates the old matches", true);
+    prepare();
+    panel.replacementEditor()->setText("fresh");
+    invalidated("replacement text discards the prepared transaction", false);
+    prepare();
+    panel.dryRunControl()->toggle();
+    invalidated("dry-run discards the prepared transaction", false);
+    panel.dryRunControl()->setChecked(false);
+    prepare();
+    auto* group = panel.replaceChecklist()->topLevelItem(0);
+    if (group && group->childCount()) group->child(0)->setCheckState(0, Qt::Unchecked);
+    invalidated("editing checked matches discards the transaction", false);
+    prepare();
+    panel.confirmReplace();
+    expect("regenerated preview replaces only the newly searched term", documents.text(file)
+           == QString(original).replace("other", "fresh") && disk() == original);
+    panel.undoReplace();
+    expect("single undo restores the original", documents.text(file) == original && disk() == original);
+}
+
 void checkManyMatchesCaptureOneSnapshot()
 {
     PreviewFixture fixture(QStringLiteral("memory/many.sv"));
@@ -712,6 +785,7 @@ int main(int argc, char* argv[])
     if (!initializeUiStyleForTest()) return 3;
 
     checkApplyAndSingleUndo();
+    checkPreviewInputs();
     checkManyMatchesCaptureOneSnapshot();
     checkStaleRevision();
     checkExplicitEmptyScope();

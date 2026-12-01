@@ -23,7 +23,10 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QStandardItemModel>
-#include <QTableView>
+#include <QScopeGuard>
+#include <QTabBar>
+#include <QFileDialog>
+#include "actionregistry.h"
 #include <QTextBlock>
 #include <QToolBar>
 #include <QToolButton>
@@ -74,10 +77,8 @@ bool closeWithDecision(SettingsDialog* host,bool discard,const std::function<voi
     timer.start(0);action();return seen;
 }
 QCheckBox* makeAnalysisDraft(SettingsCenterPanel* panel) {
-    panel->selectCategory("analysis");
+    panel->selectCategory("editor"); panel->findChild<QTabBar*>("settingsEditorSections")->setCurrentIndex(3);
     auto* enable=qobject_cast<QCheckBox*>(panel->fieldEditor("analysis.enabled"));
-    auto* overrideCheck=panel->findChild<QCheckBox*>(SettingsCenterPanel::fieldOverrideObjectName("analysis.enabled"));
-    if(overrideCheck)overrideCheck->setChecked(true);
     if(enable)enable->setChecked(!enable->isChecked());
     return enable;
 }
@@ -109,11 +110,11 @@ private slots:
         QVERIFY(!window.tabManager->toolPage("settingsCenter"));
         QVERIFY(!window.findChild<QDockWidget*>("settingsContentHost"));
         auto* view=window.findChild<QAction*>("viewSettingsCenterAction");QVERIFY(view);
-        panel->selectCategory("analysis");
+        panel->selectCategory("editor"); panel->findChild<QTabBar*>("settingsEditorSections")->setCurrentIndex(3);
         for(int i=0;i<3;++i)view->trigger();
         QCOMPARE(window.findChildren<SettingsDialog*>().size(),1);
         QCOMPARE(window.findChild<SettingsCenterPanel*>(),panel);
-        QCOMPARE(panel->currentCategoryId(),QString("analysis"));QVERIFY(host->isVisible());
+        QCOMPARE(panel->currentCategoryId(),QString("editor"));QVERIFY(host->isVisible());
         gear->click();QVERIFY(!host->isVisible());view->trigger();QVERIFY(host->isVisible());
         QCOMPARE(window.findChild<SettingsDialog*>(),host);
         auto* editor=makeAnalysisDraft(panel);QVERIFY(editor);
@@ -176,23 +177,84 @@ private slots:
         panel.discardUnappliedChanges(); QVERIFY(panel.pendingScopes().isEmpty());
         QCOMPARE(service.load(a).workspaceValues.value("analysis.enabled").toBool(),false);
     }
-    void invalidRowsSurviveScopeAndWorkspaceSwitch() {
-        const auto a=temporary->filePath("a"), b=temporary->filePath("b"); QVERIFY(QDir().mkpath(a)); QVERIFY(QDir().mkpath(b));
+    void invalidFieldSurvivesScopeAndWorkspaceSwitch() {
+        const auto a=temporary->filePath("a"), b=temporary->filePath("b");
+        QVERIFY(QDir().mkpath(a)); QVERIFY(QDir().mkpath(b));
         SettingsCenterService service(temporary->filePath("settings.ini")); SettingsCenterPanel panel(&service,a);
-        panel.setScope(SettingsCenterScope::Workspace); panel.selectCategory("shortcut");
-        panel.findChild<QCheckBox*>(SettingsCenterPanel::fieldOverrideObjectName("shortcut.overrides"))->setChecked(true);
-        auto* model=qobject_cast<QStandardItemModel*>(panel.stringMapModel("shortcut.overrides")); QVERIFY(model);
-        model->appendRow({new QStandardItem("file.save"),new QStandardItem("Ctrl+S")});
-        model->appendRow({new QStandardItem("file.save"),new QStandardItem("Ctrl+Alt+S")});
-        const auto key=panel.pendingScopes().first().key; panel.setWorkspaceRoot(b);
+        panel.setScope(SettingsCenterScope::Workspace);
+        auto* family=qobject_cast<QLineEdit*>(panel.fieldEditor("font.family")); QVERIFY(family);
+        family->setText("   ");
+        const auto key=panel.pendingScopes().first().key;
+        panel.setWorkspaceRoot(b);
         const auto result=panel.applyDraft(key); QVERIFY(!result.saved); QVERIFY(!result.issues.isEmpty());
-        panel.setWorkspaceRoot(a); QCOMPARE(model->rowCount(),2); QCOMPARE(model->index(1,1).data().toString(),QString("Ctrl+Alt+S"));
-        panel.setScope(SettingsCenterScope::Global); panel.setScope(SettingsCenterScope::Workspace); QCOMPARE(model->rowCount(),2);
-        model->removeRow(1); QVERIFY(panel.applyDraft(key).saved);
+        panel.setWorkspaceRoot(a); QCOMPARE(family->text(),QString("   "));
+        panel.setScope(SettingsCenterScope::Global); panel.setScope(SettingsCenterScope::Workspace);
+        QCOMPARE(family->text(),QString("   "));
+        family->setText("Consolas"); QVERIFY(panel.applyDraft(key).saved);
+    }
+    void illustrationAndExecutablePicker() {
+        // Exercise the same QFileDialog completion and cancellation paths on every Qt platform.
+        const bool previous = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        auto restore = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, previous); });
+        SettingsCenterService service(temporary->filePath("picker.ini"));
+        SettingsCenterPanel panel(&service);
+        panel.resize(820,600);
+        panel.show();
+        auto* custom = panel.findChild<QPushButton*>("settingsIllustration.Custom image");
+        QVERIFY(custom);
+        const QString png = temporary->filePath("custom image.png");
+        QImage art(64,40,QImage::Format_RGB32); art.fill(QColor("#8354a1")); QVERIFY(art.save(png));
+        const auto choose = [&](QPushButton* button, const QString& file) {
+            bool found = false;
+            QElapsedTimer deadline;
+            deadline.start();
+            QTimer timer;
+            connect(&timer, &QTimer::timeout, &panel, [&] {
+                auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                if (deadline.elapsed() > 5000) {
+                    if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) modal->reject();
+                    return;
+                }
+                if (!dialog) return;
+                if (file.isEmpty()) { found = true; dialog->reject(); return; }
+                auto* name = dialog->findChild<QLineEdit*>("fileNameEdit");
+                if (!name) return;
+                name->setText(QDir::toNativeSeparators(file));
+                const auto selected = dialog->selectedFiles();
+                if (selected.size() != 1 || QFileInfo(selected.first()) != QFileInfo(file)) return;
+                found = true;
+                QMetaObject::invokeMethod(dialog,"accept");
+            });
+            timer.start(25);
+            button->click();
+            return found;
+        };
+        QVERIFY(choose(custom,{}));
+        QCOMPARE(panel.effectiveValue("appearance.editorBackground").toString(),QString("Resting"));
+        QVERIFY(choose(custom,png));
+        QCOMPARE(panel.effectiveValue("appearance.editorBackgroundImagePath").toString(),png);
+        auto* change=panel.findChild<QPushButton*>("settingsChangeBackgroundImage");
+        QVERIFY(change && change->isVisible());
+        const auto bad = temporary->filePath("bad.png");QVERIFY(writeFile(bad,"not an image"));
+        QVERIFY(choose(change,bad));
+        QVERIFY(panel.findChild<QLabel*>(SettingsCenterPanel::fieldStateObjectName("appearance.editorBackgroundImagePath"))->isVisible());
+        QCOMPARE(panel.effectiveValue("appearance.editorBackgroundImagePath").toString(),png);
+        panel.findChild<QPushButton*>("settingsCenterApply.background")->click();
+        QCOMPARE(service.load().value("appearance.editorBackground").toString(),QString("Custom image"));
+        panel.selectCategory("general");
+        auto* browse=panel.findChild<QPushButton*>("settingsCenterFilePathBrowse.integration.pinloomExecutablePath");
+        QVERIFY(browse && choose(browse,QCoreApplication::applicationFilePath()));
+        panel.findChild<QPushButton*>("settingsCenterApply.pinloom")->click();
+        QCOMPARE(QFileInfo(service.load().value("integration.pinloomExecutablePath").toString()).canonicalFilePath(),
+                 QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath());
+        auto* path=qobject_cast<QLineEdit*>(panel.fieldEditor("integration.pinloomExecutablePath"));
+        path->clear(); panel.findChild<QPushButton*>("settingsCenterApply.pinloom")->click();
+        QVERIFY(service.load().value("integration.pinloomExecutablePath").toString().isEmpty());
     }
     void blockFontDraftPreviewAndReset() {
         SettingsCenterService service(temporary->filePath("settings.ini")); SettingsCenterPanel panel(&service);
-        panel.selectCategory("font");
+        panel.selectCategory("editor"); panel.findChild<QTabBar*>("settingsEditorSections")->setCurrentIndex(1);
         auto* size=qobject_cast<QSpinBox*>(panel.fieldEditor("blockNotes.sizePx"));
         auto* spacing=qobject_cast<QDoubleSpinBox*>(panel.fieldEditor("blockNotes.lineHeight"));
         auto* family=qobject_cast<QComboBox*>(panel.fieldEditor("blockNotes.fontFamily"));
@@ -224,35 +286,30 @@ private slots:
         };
         QVERIFY(closeWithDecision(host,false,request));QVERIFY(host->isVisible());
         QCOMPARE(panel->draftValues(SettingsCenterScope::Global),draft);
-        QCOMPARE(panel->currentCategoryId(),QString("analysis"));
+        QCOMPARE(panel->currentCategoryId(),QString("editor"));
         QVERIFY(closeWithDecision(host,true,request));QVERIFY(!host->isVisible());
         QVERIFY(panel->unappliedScopes().isEmpty());QVERIFY(window.close());
     }
-    void pendingDelegateAndInvalidInput() {
-        SettingsCenterService service;
-        QVERIFY(service.saveGlobal({{"shortcut.overrides",QVariantMap{{"file.save","Ctrl+S"}}}}).saved);
+    void legacyShortcutAndInvalidInput() {
+        QSettings raw(QSettings::defaultFormat(),QSettings::UserScope,"ZeroSlack","ZeroSlack");
+        const QString oldKey="settingsCenter/shortcut/overrides";
+        QVariantMap legacy{{"file.save","Ctrl+Alt+S"}};
+        raw.setValue(oldKey,legacy);raw.sync();
         MainWindow window;isolateMainWindow(window,temporary->path());
         window.findChild<QToolButton*>("settingsRailButton")->click();
         auto* host=window.findChild<SettingsDialog*>();QVERIFY(host);
-        auto* panel=host->findChild<SettingsCenterPanel*>();panel->selectCategory("shortcut");
-        auto* table=panel->findChild<QTableView*>("settingsCenterStringMapView.shortcut.overrides");QVERIFY(table);
-        host->activateWindow();
-        QApplication::setActiveWindow(host);
-        QTRY_VERIFY(host->isActiveWindow());
-        table->setFocus();table->edit(table->model()->index(0,1));
-        QTRY_VERIFY(table->findChild<QLineEdit*>());
-        auto* editor=table->findChild<QLineEdit*>();editor->setFocus();
-        QTRY_VERIFY(editor->hasFocus());
-        editor->setText("Ctrl+Alt+S");
-        QCOMPARE(table->model()->index(0,1).data().toString(),QString("Ctrl+S"));
+        auto* panel=host->findChild<SettingsCenterPanel*>();panel->selectCategory("general");
+        auto* path=qobject_cast<QLineEdit*>(panel->fieldEditor("integration.pinloomExecutablePath"));QVERIFY(path);
+        path->setText(temporary->filePath("missing.exe"));
         QVERIFY(closeWithDecision(host,false,[&]{host->close();}));
-        QCOMPARE(panel->draftValues(SettingsCenterScope::Global).value("shortcut.overrides").toMap().value("file.save").toString(),QString("Ctrl+Alt+S"));
-        panel->revertCurrentScope();
-        auto* add=panel->findChild<QPushButton*>("settingsCenterStringMapAdd.shortcut.overrides");QVERIFY(add);add->click();
-        QVERIFY(closeWithDecision(host,false,[&]{host->close();}));QVERIFY(!panel->unappliedScopes().isEmpty());
-        panel->applyCurrentScope();QVERIFY(!panel->currentIssues().isEmpty());record(host,"invalid-shortcut");
+        QVERIFY(!panel->applyDraft("global").saved);QVERIFY(!panel->currentIssues().isEmpty());
+        record(host,"invalid-path");
         QVERIFY(closeWithDecision(host,true,[&]{host->close();}));
-        QCOMPARE(service.load().globalValues.value("shortcut.overrides").toMap().value("file.save").toString(),QString("Ctrl+S"));
+        QCOMPARE(effectiveActionShortcut("file.save"),QString("Ctrl+Alt+S"));
+        QVERIFY(!effectiveActionShortcut("file.open").isEmpty());
+        raw.sync();QCOMPARE(raw.value(oldKey).toMap(),legacy);
+        QLineEdit native;native.show();native.setFocus();QTest::keyClicks(&native,"edit");
+        QTest::keyClick(&native,Qt::Key_Z,Qt::ControlModifier);QVERIFY(native.text().isEmpty());
         QVERIFY(window.close());
     }
     void hostCloseCancellation() {
@@ -400,21 +457,22 @@ private slots:
         for(auto* control:panel->findChildren<QWidget*>()) {
             QFont large=control->font();large.setPointSize(fontPt);control->setFont(large);
         }
-        panel->selectCategory("analysis");
+        panel->selectCategory("editor"); panel->findChild<QTabBar*>("settingsEditorSections")->setCurrentIndex(3);
         host->resize(width,640);QTest::qWait(100);
         host->hide();host->showSettings();QTest::qWait(100);
         QVERIFY(host->screen()->availableGeometry().contains(host->frameGeometry()));
         auto* close=host->findChild<QPushButton*>("settingsDialogCloseButton");QVERIFY(close);QVERIFY(close->isVisible());
         QVERIFY(host->rect().contains(QRect(close->mapTo(host,QPoint()),close->size())));
         auto* outer=host->findChild<QScrollArea*>("settingsDialogScroll");QVERIFY(outer);
-        auto* apply=panel->findChild<QPushButton*>("settingsCenterApplyButton");QVERIFY(apply);
+        QVERIFY(makeAnalysisDraft(panel));
+        auto* apply=panel->findChild<QPushButton*>("settingsCenterApply.analysis");QVERIFY(apply);
         outer->ensureWidgetVisible(apply);QTest::qWait(30);
         QVERIFY(outer->viewport()->rect().intersects(QRect(apply->mapTo(outer->viewport(),QPoint()),apply->size())));
         const QString name=QString("layout-%1-%2-%3").arg(dark?"dark":"light").arg(width).arg(fontPt);
         record(host,name+"-actions");
         outer->verticalScrollBar()->setValue(0);outer->horizontalScrollBar()->setValue(0);
         QTest::qWait(30);record(host,name);
-        const QRect placement=host->geometry();QVERIFY(host->close());
+        panel->revertCurrentScope();const QRect placement=host->geometry();QVERIFY(host->close());
         QSettings settings(QSettings::defaultFormat(),QSettings::UserScope,"ZeroSlack","ZeroSlack");
         QCOMPARE(settings.value("ui/settingsDialog/geometry").toRect(),placement);QVERIFY(window.close());
     }

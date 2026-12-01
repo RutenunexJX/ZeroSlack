@@ -1,6 +1,8 @@
 # ZeroSlack
 
-Current version: `v0.35.24`
+Current version: `v0.35.25`
+
+Release 0.35.25 organizes Settings into Appearance, Editor and General. Existing custom keyboard bindings are preserved. Editing a search invalidates its replacement preview immediately. File monitoring resumes after a containing directory is replaced and preserves unsaved edits.
 
 Release 0.35.24 speeds up workspace search, template candidates, signal feedback and editor navigation. DeskGrid can open an isolated ZeroSlack workspace at a source location. Wave blocks use the bundled Tickx editor. Existing projects keep their HDL, templates and reference files when upgrading from the embedded xIPs browser and asset adapter.
 

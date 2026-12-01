@@ -1,7 +1,10 @@
 #include "settingscenterpanel.h"
 #include "testuistyle.h"
 
-#include <QAbstractItemModel>
+#include <QSlider>
+#include <QTabBar>
+#include <QTableView>
+#include <QTest>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -81,7 +84,7 @@ bool hasIssue(
 
 int main(int argc, char* argv[])
 {
-    qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
     QApplication app(argc, argv);
     if (!initializeUiStyleForTest()) return 2;
 
@@ -132,313 +135,102 @@ int main(int argc, char* argv[])
     panel.show();
     QApplication::processEvents();
 
-    check(panel.objectName()
-              == QStringLiteral("settingsCenterPanel"),
-          "panel object name is stable");
-    auto* categories =
-        panel.findChild<QListWidget*>(
-            QStringLiteral("settingsCenterCategoryList"));
-    check(categories
-              && categories->count()
-                     == SettingsCenterSchema::categories().size(),
-          "all schema categories are shown");
-    bool everyCategoryHasPage = true;
-    bool everyFieldHasStableEditor = true;
-    int generatedFieldCount = 0;
-    const QStringList legacyAppearance{"blockNotes.background","blockNotes.textColor","blockNotes.borderColor","blockNotes.style","blockNotes.fontFamily"};
-    for (const SettingsCenterCategoryDescriptor& category :
-         SettingsCenterSchema::categories()) {
-        everyCategoryHasPage =
-            everyCategoryHasPage
-            && panel.findChild<QWidget*>(
-                   SettingsCenterPanel::categoryPageObjectName(
-                       category.id));
-        for (const SettingsCenterFieldDescriptor& field :
-             category.fields) {
-            QWidget* editor = panel.fieldEditor(field.id);
-            if (legacyAppearance.contains(field.id)) {
-                everyFieldHasStableEditor = everyFieldHasStableEditor && !editor;
-                ++generatedFieldCount;
-                continue;
-            }
-            everyFieldHasStableEditor =
-                everyFieldHasStableEditor
-                && editor
-                && editor->objectName()
-                       == SettingsCenterPanel::
-                              fieldEditorObjectName(field.id);
-            ++generatedFieldCount;
-        }
+    auto* pages = panel.findChild<QListWidget*>("settingsCenterCategoryList");
+    auto* tabs = panel.findChild<QTabBar*>("settingsEditorSections");
+    auto* size = qobject_cast<QSpinBox*>(panel.fieldEditor("font.sizePt"));
+    auto* family = qobject_cast<QLineEdit*>(panel.fieldEditor("font.family"));
+    auto* theme = qobject_cast<QComboBox*>(panel.fieldEditor("appearance.theme"));
+    auto* tint = qobject_cast<QSlider*>(panel.fieldEditor("appearance.floatingContextOpacity"));
+    auto* opacity = qobject_cast<QSlider*>(panel.fieldEditor("appearance.editorBackgroundOpacity"));
+    auto* pin = qobject_cast<QLineEdit*>(panel.fieldEditor("integration.pinloomExecutablePath"));
+    const auto button = [&](const QString& name) {return panel.findChild<QPushButton*>(name);};
+    const auto saveImage = [&](QString name) {
+        const auto path = qEnvironmentVariable("ZEROSLACK_SETTINGS_EVIDENCE");
+        QApplication::processEvents();
+        if (!path.isEmpty()) check(panel.grab().save(path + '/' + name + ".png"), "save actual settings screenshot");
+    };
+    check(pages && pages->count()==3 && tabs && tabs->count()==4, "three real pages and four editor sections");
+    check(!panel.fieldEditor("shortcut.overrides") && !panel.findChild<QTableView*>(), "no shortcut editor");
+    for (const auto& cat : SettingsCenterSchema::categories())
+        for (const auto& field : cat.fields) check(panel.fieldEditor(field.id), "all editable settings have a control");
+    check(size && family && theme && tint && opacity && pin, "settings controls exist");
+    if (!size || !family || !theme || !tint || !opacity || !pin) return 1;
+    const auto preview = panel.findChild<QWidget*>("settingsEditorBackgroundPreview");
+    check(preview && theme->isEnabled() && size->value()==14, "Global reads its own stored values");
+    QTest::qWait(80);
+    saveImage("appearance-default");
+    const auto initial = preview->grab().toImage();
+    button("settingsIllustration.Peekaboo")->click();
+    opacity->setValue(78);
+    saveImage("appearance-modified");
+    check(initial != preview->grab().toImage() && button("settingsCenterApply.background")->isVisible()
+          && service.load().value("appearance.editorBackgroundOpacity")==55, "draft changes actual image preview only");
+    button("settingsCenterRevert.background")->click();
+    saveImage("appearance-reverted");
+    check(initial == preview->grab().toImage() && !button("settingsCenterApply.background")->isVisible(),
+          "revert restores the exact original picture and hides section actions");
+    panel.resize(520,650);
+    saveImage("appearance-narrow");
+    for (auto* option : panel.findChildren<QPushButton*>()) {
+        if (option->property("preset").isValid())
+            check(panel.rect().contains(QRect(option->mapTo(&panel,QPoint()),option->size())), "every illustration fits the narrow panel");
     }
-    check(everyCategoryHasPage,
-          "category pages are generated from schema descriptors");
-    check(everyFieldHasStableEditor
-              && generatedFieldCount
-                     == SettingsCenterSchema::fields().size(),
-          "every editable schema field has one stable editor; legacy RGB and free-form appearance remain storage-only");
-
-    auto* scopeCombo =
-        panel.findChild<QComboBox*>(
-            QStringLiteral("settingsCenterScopeCombo"));
-    check(scopeCombo && scopeCombo->count() == 2
-              && panel.scope() == SettingsCenterScope::Global,
-          "global and workspace scopes are explicit");
-
-    auto* themeEditor = qobject_cast<QComboBox*>(
-        panel.fieldEditor(
-            QStringLiteral("appearance.theme")));
-    auto* themeOverride =
-        panel.findChild<QCheckBox*>(
-            SettingsCenterPanel::fieldOverrideObjectName(
-                QStringLiteral("appearance.theme")));
-    check(themeEditor && themeOverride
-              && themeEditor->currentText()
-                     == QStringLiteral("Light")
-              && themeEditor->isEnabled()
-              && themeOverride->isHidden(),
-          "Appearance exposes an always-active Light/Dark selector");
-
-    check(!panel.fieldEditor(QStringLiteral("simulation.verilatorPath")),
-          "Settings has no retired simulation page");
-    auto* sizeEditor = qobject_cast<QSpinBox*>(
-        panel.fieldEditor(QStringLiteral("font.sizePt")));
-    auto* sizeOverride =
-        panel.findChild<QCheckBox*>(
-            SettingsCenterPanel::fieldOverrideObjectName(
-                QStringLiteral("font.sizePt")));
-    check(sizeEditor && sizeOverride
-              && sizeEditor->minimum() == 8
-              && sizeEditor->maximum() == 32
-              && sizeEditor->value() == 14
-              && sizeOverride->isChecked(),
-          "integer editor and range come from its descriptor");
-
+    panel.resize(900,680);
+    panel.selectCategory("editor");
+    size->setValue(19);
+    saveImage("editor-code");
+    panel.selectCategory("appearance");
+    theme->setCurrentText("Dark");
+    tint->setValue(76);
+    check(service.load().value("appearance.theme")=="Dark" && service.load().value("appearance.floatingContextOpacity")==76
+          && service.load().globalValues.value("font.sizePt")==14, "immediate controls persist individually while draft stays pending");
+    button("settingsIllustration.Balancing")->click();
+    button("settingsCenterApply.background")->click();
+    panel.selectCategory("general");
+    pin->setText(temporary.filePath("missing.exe"));
+    auto* pinError = panel.findChild<QLabel*>(SettingsCenterPanel::fieldStateObjectName("integration.pinloomExecutablePath"));
+    check(pinError && pinError->isVisible() && !button("settingsCenterApply.pinloom")->isEnabled(),
+          "invalid executable shows a local error and disables its section");
+    saveImage("general-invalid");
+    auto* restore = qobject_cast<QCheckBox*>(panel.fieldEditor("layout.restoreWorkspaceSession"));
+    restore->toggle();
+    button("settingsCenterApply.session")->click();
+    check(!service.load().value("layout.restoreWorkspaceSession").toBool() && !service.load().globalValues.contains("integration.pinloomExecutablePath"),
+          "invalid path does not block another section or get saved with it");
+    button("settingsCenterRevert.pinloom")->click();
+    saveImage("general");
+    panel.selectCategory("editor");
+    button("settingsCenterApply.code")->click();
+    check(service.load().globalValues.value("font.sizePt")==19, "returning to Code preserves its draft");
+    tabs->setCurrentIndex(1);
+    saveImage("editor-block-notes");
+    tabs->setCurrentIndex(0);
     panel.setScope(SettingsCenterScope::Workspace);
-    QApplication::processEvents();
-    check(panel.scope() == SettingsCenterScope::Workspace
-              && sizeEditor->value() == 20
-              && sizeOverride->isChecked()
-              && panel.hasOverride(
-                  QStringLiteral("font.sizePt"),
-                  SettingsCenterScope::Workspace),
-          "workspace override is loaded independently");
-    check(themeEditor && !themeEditor->isEnabled(),
-          "workspace scope cannot override the application theme");
-
-    auto* familyEditor = qobject_cast<QLineEdit*>(
-        panel.fieldEditor(QStringLiteral("font.family")));
-    auto* familyOverride =
-        panel.findChild<QCheckBox*>(
-            SettingsCenterPanel::fieldOverrideObjectName(
-                QStringLiteral("font.family")));
-    auto* familyState =
-        panel.findChild<QLabel*>(
-            SettingsCenterPanel::fieldStateObjectName(
-                QStringLiteral("font.family")));
-    check(familyEditor && familyOverride && familyState
-              && !familyOverride->isChecked()
-              && !familyEditor->isEnabled()
-              && familyEditor->text()
-                     == QStringLiteral("Iosevka")
-              && familyState->text().contains(
-                  QStringLiteral("Inherited")),
-          "inherited effective values and override state are visible");
-
-    int appliedSignals = 0;
-    int issueSignals = 0;
-    int errorStatuses = 0;
-    QObject::connect(
-        &panel,
-        &SettingsCenterPanel::settingsApplied,
-        [&appliedSignals](SettingsCenterScope) {
-            ++appliedSignals;
-        });
-    QObject::connect(
-        &panel,
-        &SettingsCenterPanel::issuesReported,
-        [&issueSignals](const QStringList&) {
-            ++issueSignals;
-        });
-    QObject::connect(
-        &panel,
-        &SettingsCenterPanel::statusChanged,
-        [&errorStatuses](const QString&, bool error) {
-            if (error)
-                ++errorStatuses;
-        });
-
-    familyOverride->click();
-    familyEditor->setText(QStringLiteral("JetBrains Mono"));
-    familyEditor->setFocus();
-    QApplication::processEvents();
-    QWidget* focusBeforeWorkspaceApply =
-        QApplication::focusWidget();
+    auto* inherit = button(SettingsCenterPanel::fieldOverrideObjectName("font.family"));
+    check(size->value()==20 && family->isEnabled() && family->text()=="Iosevka" && !inherit->isVisible()
+          && !pin->isEnabled() && !theme->isEnabled(), "Workspace shows inherited and overridden values with original field scopes");
+    family->setFocus();
+    family->setText("Consolas");
+    check(inherit->isVisible(), "editing an inherited value creates an inline override");
+    button("settingsCenterApply.code")->click();
+    check(service.load(workspaceRoot).workspaceValues.value("font.family")=="Consolas", "workspace override persists");
+    inherit->click();
+    button("settingsCenterApply.code")->click();
+    check(!service.load(workspaceRoot).hasWorkspaceOverride("font.family") && family->text()=="Iosevka",
+          "inline restoration resumes inheritance after reopening");
+    size->setValue(22);
+    const auto previousFocus = QApplication::focusWidget();
+    const int topLevels = QApplication::topLevelWidgets().size();
+    check(writeBytes(workspacePath, workspaceDocument({{"font.sizePt",25}}, 2)), "external workspace edit");
+    const auto external = readBytes(workspacePath);
     panel.applyCurrentScope();
-    QApplication::processEvents();
-    const SettingsCenterSnapshot afterWorkspaceApply =
-        service.load(workspaceRoot);
-    check(afterWorkspaceApply.workspaceValues.value(
-              QStringLiteral("font.family")).toString()
-              == QStringLiteral("JetBrains Mono")
-              && appliedSignals == 1,
-          "workspace changes apply through the service");
-    check(QApplication::focusWidget()
-              == focusBeforeWorkspaceApply,
-          "successful apply preserves focused editor");
-
-    sizeEditor->setValue(23);
-    sizeEditor->setFocus();
-    QApplication::processEvents();
-    QWidget* focusBeforeRevert = QApplication::focusWidget();
-    panel.revertCurrentScope();
-    QApplication::processEvents();
-    check(sizeEditor->value() == 20
-              && !panel.isScopeDirty(
-                  SettingsCenterScope::Workspace),
-          "revert restores the loaded workspace layer");
-    check(QApplication::focusWidget() == focusBeforeRevert,
-          "revert preserves focused editor");
-
-    panel.setScope(SettingsCenterScope::Global);
-    panel.selectCategory(QStringLiteral("appearance"));
-    sizeEditor->setValue(16);
-    {
-        QSettings externalSettings(globalPath, QSettings::IniFormat);
-        externalSettings.setValue(
-            QStringLiteral("editorAppearance/fontSizePt"),
-            19);
-        externalSettings.sync();
-    }
-    themeEditor->setCurrentText(QStringLiteral("Dark"));
-    QApplication::processEvents();
-    const SettingsCenterSnapshot afterThemeSwitch =
-        service.load(workspaceRoot);
-    check(afterThemeSwitch.globalValues.value(
-              QStringLiteral("appearance.theme")).toString()
-              == QStringLiteral("Dark")
-              && afterThemeSwitch.globalValues.value(
-                     QStringLiteral("font.sizePt")).toInt()
-                     == 19
-              && appliedSignals == 2
-              && panel.isScopeDirty(
-                  SettingsCenterScope::Global),
-          "theme retry preserves concurrent fields without applying local drafts");
-    panel.revertCurrentScope();
-    check(themeEditor->currentText() == QStringLiteral("Dark")
-              && sizeEditor->value() == 19,
-          "revert retains the applied theme and discards unrelated drafts");
-
-    panel.selectCategory(QStringLiteral("shortcut"));
-    QApplication::processEvents();
-    QAbstractItemModel* shortcutModel =
-        panel.stringMapModel(
-            QStringLiteral("shortcut.overrides"));
-    check(shortcutModel
-              && shortcutModel->columnCount() == 2
-              && shortcutModel->rowCount() == 1
-              && (shortcutModel->flags(
-                      shortcutModel->index(0, 0))
-                  & Qt::ItemIsEditable),
-          "shortcut map is exposed as a structured editable model");
-
-    check(shortcutModel->insertRow(shortcutModel->rowCount()),
-          "shortcut model accepts structured rows");
-    const int duplicateRow = shortcutModel->rowCount() - 1;
-    check(shortcutModel->setData(
-              shortcutModel->index(duplicateRow, 0),
-              QStringLiteral("file.saveAs"))
-              && shortcutModel->setData(
-                  shortcutModel->index(duplicateRow, 1),
-                  QStringLiteral("Ctrl+S")),
-          "shortcut action and portable sequence are editable");
-    QWidget* shortcutEditor =
-        panel.fieldEditor(
-            QStringLiteral("shortcut.overrides"));
-    shortcutEditor->setFocus();
-    QApplication::processEvents();
-    QWidget* focusBeforeValidation =
-        QApplication::focusWidget();
-    const QByteArray globalBeforeValidation =
-        readBytes(globalPath);
-    const int topLevelsBeforeValidation =
-        QApplication::topLevelWidgets().size();
-    panel.applyCurrentScope();
-    QApplication::processEvents();
-    check(hasIssue(panel.currentIssues(),
-                   SettingsCenterIssueKind::InvalidValue)
-              && readBytes(globalPath)
-                     == globalBeforeValidation,
-          "invalid duplicate shortcuts are reported without saving");
-    check(QApplication::focusWidget()
-                  == focusBeforeValidation
-              && QApplication::topLevelWidgets().size()
-                     == topLevelsBeforeValidation,
-          "validation remains in-panel and does not leak focus");
-    panel.revertCurrentScope();
-
-    panel.selectCategory(QStringLiteral("font"));
-    QApplication::processEvents();
-    sizeEditor->setValue(17);
-    sizeEditor->setFocus();
-    QApplication::processEvents();
-    QWidget* focusBeforeGlobalApply =
-        QApplication::focusWidget();
-    panel.applyCurrentScope();
-    QApplication::processEvents();
-    const SettingsCenterSnapshot afterGlobalApply =
-        service.load(workspaceRoot);
-    check(afterGlobalApply.globalValues.value(
-              QStringLiteral("font.sizePt")).toInt()
-              == 17,
-          "valid global changes are persisted");
-    check(QApplication::focusWidget()
-              == focusBeforeGlobalApply,
-          "global apply preserves focused editor");
-
-    panel.setScope(SettingsCenterScope::Workspace);
-    sizeEditor->setValue(21);
-    sizeEditor->setFocus();
-    QApplication::processEvents();
-    QWidget* focusBeforeConflict =
-        QApplication::focusWidget();
-    check(writeBytes(
-              workspacePath,
-              workspaceDocument(
-                  QJsonObject{
-                      {QStringLiteral("font.sizePt"), 25},
-                      {QStringLiteral("font.family"),
-                       QStringLiteral("External Font")},
-                  },
-                  2)),
-          "external workspace change is simulated");
-    const QByteArray externalBytes = readBytes(workspacePath);
-    const int topLevelsBeforeConflict =
-        QApplication::topLevelWidgets().size();
-    panel.applyCurrentScope();
-    QApplication::processEvents();
-    check(hasIssue(panel.currentIssues(),
-                   SettingsCenterIssueKind::Conflict)
-              && panel.isScopeDirty(
-                  SettingsCenterScope::Workspace)
-              && readBytes(workspacePath) == externalBytes,
-          "revision conflict preserves external data and local draft");
-    check(QApplication::focusWidget() == focusBeforeConflict
-              && QApplication::topLevelWidgets().size()
-                     == topLevelsBeforeConflict,
-          "conflict reporting remains in-panel without focus leakage");
-
-    auto* statusLabel =
-        panel.findChild<QLabel*>(
-            QStringLiteral("settingsCenterStatusLabel"));
-    check(statusLabel && !statusLabel->text().isEmpty()
-              && statusLabel->property(
-                     "settingsCenterError").toBool()
-              && issueSignals >= 2
-              && errorStatuses >= 2,
-          "validation and conflict state are visible and signalled");
-    check(!(panel.windowFlags()
-            & Qt::WindowStaysOnTopHint),
-          "settings center never requests an always-on-top window");
+    check(hasIssue(panel.currentIssues(), SettingsCenterIssueKind::Conflict) && readBytes(workspacePath)==external
+          && panel.isScopeDirty(SettingsCenterScope::Workspace) && previousFocus==QApplication::focusWidget()
+          && QApplication::topLevelWidgets().size()==topLevels, "conflict keeps draft, external changes, view and focus");
+    SettingsCenterPanel reopened(&service, workspaceRoot);
+    check(reopened.effectiveValue("font.sizePt")==19 && reopened.effectiveValue("appearance.editorBackground")=="Balancing"
+          && !reopened.isScopeDirty(SettingsCenterScope::Global), "saved settings reopen cleanly");
+    check(!(panel.windowFlags() & Qt::WindowStaysOnTopHint), "settings do not request always on top");
 
     // Real two-layer revisions: an immediate global retry must leave the
     // workspace draft paired with W0 even when the disk has advanced to W1.
@@ -476,8 +268,6 @@ int main(int argc, char* argv[])
             check(drafts.draftValues(SettingsCenterScope::Global).value("font.sizePt").toInt() == 18
                       && !drafts.isScopeDirty(SettingsCenterScope::Workspace),
                   "workspace switch preserves global draft and starts a separate workspace draft");
-            auto* override = drafts.findChild<QCheckBox*>(SettingsCenterPanel::fieldOverrideObjectName("font.sizePt"));
-            if (override) override->setChecked(true);
             font->setValue(23);
             drafts.setWorkspaceRoot(a);
             check(font->value() == 21 && drafts.snapshot().workspaceRevision == original.workspaceRevision,

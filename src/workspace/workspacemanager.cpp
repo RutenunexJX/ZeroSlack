@@ -1,5 +1,6 @@
 #include "uidialogs.h"
 #include "workspacemanager.h"
+#include "directorywatchidentity.h"
 
 #include "slangparseoptions.h"
 #include "semanticanalysisinput.h"
@@ -104,6 +105,18 @@ void WorkspaceManager::WorkspaceWatcher::ensure(WorkspaceManager* owner)
     if (watcher)
         return;
     watcher = std::make_unique<QFileSystemWatcher>(owner);
+    generations = std::make_unique<DirectoryWatchIdentity>(*watcher, [this](const QString& root) {
+        for (const auto& file : std::as_const(desiredFiles)) {
+            if (!DirectoryWatchIdentity::contains(root, file)) continue;
+            stalePaths.insert(SemanticInputCapture::pathKey(file));
+            filesToReconcile.insert(file);
+        }
+        for (const auto& dir : std::as_const(desiredDirectories))
+            if (DirectoryWatchIdentity::contains(root, dir)) stalePaths.insert(SemanticInputCapture::pathKey(dir));
+        if (!this->owner->isWorkspaceOpen()) return;
+        this->owner->applyCombinedWatchPaths();
+        this->owner->startDirectoryScan(this->owner->workspacePath);
+    });
     continuation = std::make_unique<QTimer>();
     continuation->setSingleShot(true);
     QObject::connect(continuation.get(), &QTimer::timeout, owner, [this] { advance(); });
@@ -115,6 +128,8 @@ void WorkspaceManager::WorkspaceWatcher::ensure(WorkspaceManager* owner)
 
 void WorkspaceManager::WorkspaceWatcher::clear()
 {
+    filesToReconcile.clear();
+    stalePaths.clear();
     installed = {};
     semanticInstalled = {};
     apply({});
@@ -139,6 +154,7 @@ void WorkspaceManager::WorkspaceWatcher::apply(const PreparedPaths& prepared,
     desiredDirectories.clear();
     for (const auto& path : prepared.directories) desiredDirectories.insert(key(path), path);
     for (const auto& path : prepared.files) desiredFiles.insert(key(path), path);
+    generations->setDirectories(QSet<QString>(desiredDirectories.cbegin(), desiredDirectories.cend()), false);
     removals.clear();
     additions.clear();
     registrationRepairs.clear();
@@ -147,12 +163,12 @@ void WorkspaceManager::WorkspaceWatcher::apply(const PreparedPaths& prepared,
             // Keep both observed registrations together for native removal.
             removals.append(it.value());
             removals.append(currentDirectories.value(it.key()));
-        } else if (!desiredFiles.contains(it.key())) {
+        } else if (!desiredFiles.contains(it.key()) || stalePaths.contains(it.key())) {
             removals.append(it.value());
         }
     }
     for (auto it = currentDirectories.cbegin(); it != currentDirectories.cend(); ++it)
-        if (!currentFiles.contains(it.key()) && !desiredDirectories.contains(it.key()))
+        if (!currentFiles.contains(it.key()) && (!desiredDirectories.contains(it.key()) || stalePaths.contains(it.key())))
             removals.append(it.value());
     // A Windows kind transition can leave two backend registrations at one
     // path. Qt removes the directory handle before the parent file handle,
@@ -197,11 +213,13 @@ void WorkspaceManager::WorkspaceWatcher::advance()
             if (paired)
                 paths.append(removals.takeLast());
             watcher->removePaths(paths);
+            for (const auto& path : paths) stalePaths.remove(SemanticInputCapture::pathKey(path));
             operations += paths.size();
         } else {
             const QString path = additions.takeFirst();
             const auto previousCount = watcher->files().size() + watcher->directories().size();
             const bool added = watcher->addPath(path);
+            if (added) generations->registered(path);
             ++operations;
             // An obsolete removal notification can erase Qt's public entry
             // while its backend still owns a new registration at this path.
@@ -227,6 +245,10 @@ void WorkspaceManager::WorkspaceWatcher::advance()
     installed = {};
     semanticInstalled = {};
     registrationRepairs.clear();
+    // Re-read replaced inputs after coverage is live so writes during the handoff are observed.
+    const auto affected = std::exchange(filesToReconcile, {});
+    for (const auto& file : affected)
+        if (desiredFiles.contains(SemanticInputCapture::pathKey(file))) owner->onFileChanged(file);
     if (completion) completion();
     if (semanticCompletion) semanticCompletion();
 }

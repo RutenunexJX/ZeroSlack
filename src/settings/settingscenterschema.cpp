@@ -83,7 +83,7 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
     });
     auto opacity = field(QStringLiteral("appearance.floatingContextOpacity"),
         QString::fromLatin1(SettingsCenterKeys::FloatingContextOpacity), Category::Appearance,
-        QStringLiteral("Floating background opacity (%)"),
+        QStringLiteral("Floating window tint"),
         QStringLiteral("Adjust the Acrylic background tint. Text and icons stay opaque; unsupported systems use a solid background."),
         Kind::Integer, 90, 60, 100, {}, true, false, true, true);
     opacity.useSlider = true;
@@ -102,37 +102,27 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
         Kind::FilePath, QString(), {}, {}, {}, true, false, true, false, true));
     auto editorOpacity = field(QStringLiteral("appearance.editorBackgroundOpacity"),
         QString::fromLatin1(SettingsCenterKeys::EditorBackgroundOpacity), Category::Appearance,
-        QStringLiteral("Editor background opacity (%)"),
+        QStringLiteral("Image opacity"),
         QStringLiteral("Adjust the image without fading code. Dark themes soften it further for readability."),
         Kind::Integer, 55, 0, 100, {}, true, false, true);
     editorOpacity.useSlider = true;
     result.last().fields.append(editorOpacity);
-    for (const auto& entry : QList<QStringList>{
-             {"background", "Block background", SettingsCenterKeys::BlockNotesBackground},
-             {"textColor", "Block text", SettingsCenterKeys::BlockNotesTextColor},
-             {"borderColor", "Block border", SettingsCenterKeys::BlockNotesBorderColor}})
-        result.last().fields.append(field(QStringLiteral("blockNotes.") + entry[0], entry[2], Category::Appearance,
-            entry[1], QStringLiteral("A color such as #F7F7F5. Leave empty to follow the theme."),
-            Kind::String, QString(), {}, {}, {}, true, false, true, false, true));
-    result.last().fields.append(field(QStringLiteral("blockNotes.style"), QString::fromLatin1(SettingsCenterKeys::BlockNotesStyle),
-        Category::Appearance, QStringLiteral("Block style"), QStringLiteral("Default appearance of associated blocks."),
-        Kind::String, QStringLiteral("Soft"), {}, {}, {"Plain", "Outlined", "Soft"}, true, false, true));
     result.append({
-        Category::Font,
-        QStringLiteral("font"),
-        QStringLiteral("Font"),
+        Category::Editor,
+        QStringLiteral("editor"),
+        QStringLiteral("Editor"),
         QStringLiteral("Editor font and line metrics."),
         {
             field(QStringLiteral("font.family"),
                   QString::fromLatin1(SettingsCenterKeys::FontFamily),
-                  Category::Font,
+                  Category::Editor,
                   QStringLiteral("Font family"),
                   QStringLiteral("Monospaced editor font family."),
                   Kind::String,
                   QStringLiteral("Maple Mono")),
             field(QStringLiteral("font.sizePt"),
                   QString::fromLatin1(SettingsCenterKeys::FontSizePt),
-                  Category::Font,
+                  Category::Editor,
                   QStringLiteral("Font size"),
                   QStringLiteral("Editor font size in points."),
                   Kind::Integer,
@@ -142,7 +132,7 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
             field(QStringLiteral("font.lineHeight"),
                   QString::fromLatin1(
                       SettingsCenterKeys::FontLineHeight),
-                  Category::Font,
+                  Category::Editor,
                   QStringLiteral("Line height"),
                   QStringLiteral("Line-height multiplier."),
                   Kind::Real,
@@ -152,51 +142,37 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
             field(QStringLiteral("font.ligaturesEnabled"),
                   QString::fromLatin1(
                       SettingsCenterKeys::FontLigaturesEnabled),
-                  Category::Font,
+                  Category::Editor,
                   QStringLiteral("Ligatures"),
                   QStringLiteral("Enable supported programming ligatures."),
                   Kind::Boolean,
                   false),
         },
     });
+    for (const auto& entry : QList<QStringList>{
+             {"background", "Block background", SettingsCenterKeys::BlockNotesBackground},
+             {"textColor", "Block text", SettingsCenterKeys::BlockNotesTextColor},
+             {"borderColor", "Block border", SettingsCenterKeys::BlockNotesBorderColor}})
+        result.last().fields.append(field(QStringLiteral("blockNotes.") + entry[0], entry[2], Category::Editor,
+            entry[1], QStringLiteral("A color such as #F7F7F5. Leave empty to follow the theme."),
+            Kind::String, QString(), {}, {}, {}, true, false, true, false, true));
+    result.last().fields.append(field(QStringLiteral("blockNotes.style"), QString::fromLatin1(SettingsCenterKeys::BlockNotesStyle),
+        Category::Editor, QStringLiteral("Block style"), QStringLiteral("Default appearance of associated blocks."),
+        Kind::String, QStringLiteral("Soft"), {}, {}, {"Plain", "Outlined", "Soft"}, true, false, true));
     result.last().fields.append(field(QStringLiteral("blockNotes.fontFamily"), QString::fromLatin1(SettingsCenterKeys::BlockNotesFontFamily),
-        Category::Font, QStringLiteral("Font family"), QStringLiteral("Leave empty for the UI font. Missing fonts use the UI fallback without changing the saved choice."),
+        Category::Editor, QStringLiteral("Font family"), QStringLiteral("Leave empty for the UI font. Missing fonts use the UI fallback without changing the saved choice."),
         Kind::String, QString(), {}, {}, {}, true, false, true, false, true));
     result.last().fields.append(field(QStringLiteral("blockNotes.sizePx"), QString::fromLatin1(SettingsCenterKeys::BlockNotesSizePx),
-        Category::Font, QStringLiteral("Font size (px)"), QStringLiteral("Logical pixels for block notes only."),
+        Category::Editor, QStringLiteral("Font size (px)"), QStringLiteral("Logical pixels for block notes only."),
         Kind::Integer, 15, 8, 48, {}, true, false, true));
     result.last().fields.append(field(QStringLiteral("blockNotes.lineHeight"), QString::fromLatin1(SettingsCenterKeys::BlockNotesLineHeight),
-        Category::Font, QStringLiteral("Line height"), QStringLiteral("Line spacing for block notes only."),
+        Category::Editor, QStringLiteral("Line height"), QStringLiteral("Line spacing for block notes only."),
         Kind::Real, 1.6, 1.0, 3.0, {}, true, false, true));
-    result.append({
-        Category::Shortcut,
-        QStringLiteral("shortcut"),
-        QStringLiteral("Shortcuts"),
-        QStringLiteral(
-            "Overrides keyed by canonical Action Registry identifier."),
-        {
-            field(QStringLiteral("shortcut.overrides"),
-                  QString::fromLatin1(
-                      SettingsCenterKeys::ShortcutOverrides),
-                  Category::Shortcut,
-                  QStringLiteral("Action shortcuts"),
-                  QStringLiteral(
-                      "Portable shortcut text keyed by Action Registry ID; "
-                      "an empty value disables that binding."),
-                  Kind::StringMap,
-                  QVariantMap()),
-        },
-    });
-    result.append({
-        Category::Annotation,
-        QStringLiteral("annotation"),
-        QStringLiteral("Annotations"),
-        QStringLiteral("Unified editor annotation visibility and density."),
-        {
+    result.last().fields.append({
             field(QStringLiteral("annotation.enabled"),
                   QString::fromLatin1(
                       SettingsCenterKeys::AnnotationEnabled),
-                  Category::Annotation,
+                  Category::Editor,
                   QStringLiteral("Annotations"),
                   QStringLiteral("Show editor annotations."),
                   Kind::Boolean,
@@ -204,7 +180,7 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
             field(QStringLiteral("annotation.maxPerLine"),
                   QString::fromLatin1(
                       SettingsCenterKeys::AnnotationMaxPerLine),
-                  Category::Annotation,
+                  Category::Editor,
                   QStringLiteral("Maximum per line"),
                   QStringLiteral(
                       "Maximum resolved annotations on one visible line."),
@@ -215,7 +191,7 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
             field(QStringLiteral("annotation.maxLanes"),
                   QString::fromLatin1(
                       SettingsCenterKeys::AnnotationMaxLanes),
-                  Category::Annotation,
+                  Category::Editor,
                   QStringLiteral("Maximum lanes"),
                   QStringLiteral(
                       "Maximum inline annotation layout lanes."),
@@ -223,20 +199,12 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
                   3,
                   1,
                   16),
-        },
     });
-    result.append({
-        Category::Analysis,
-        QStringLiteral("analysis"),
-        QStringLiteral("Analysis"),
-        QStringLiteral(
-            "Analysis runtime policy. Project include paths, defines and "
-            "top module remain in Project Configuration."),
-        {
+    result.last().fields.append({
             field(QStringLiteral("analysis.enabled"),
                   QString::fromLatin1(
                       SettingsCenterKeys::AnalysisEnabled),
-                  Category::Analysis,
+                  Category::Editor,
                   QStringLiteral("Semantic analysis"),
                   QStringLiteral("Enable saved-file semantic analysis."),
                   Kind::Boolean,
@@ -244,7 +212,7 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
             field(QStringLiteral("analysis.incremental"),
                   QString::fromLatin1(
                       SettingsCenterKeys::AnalysisIncremental),
-                  Category::Analysis,
+                  Category::Editor,
                   QStringLiteral("Incremental analysis"),
                   QStringLiteral(
                       "Use dependency-aware incremental analysis plans."),
@@ -253,7 +221,7 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
             field(QStringLiteral("analysis.maxDiagnostics"),
                   QString::fromLatin1(
                       SettingsCenterKeys::AnalysisMaxDiagnostics),
-                  Category::Analysis,
+                  Category::Editor,
                   QStringLiteral("Diagnostic limit"),
                   QStringLiteral(
                       "Maximum diagnostics retained from one analysis result."),
@@ -261,18 +229,17 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
                   2000,
                   1,
                   100000),
-        },
     });
     result.append({
-        Category::Integration,
-        QStringLiteral("integration"),
-        QStringLiteral("Integration"),
+        Category::General,
+        QStringLiteral("general"),
+        QStringLiteral("General"),
         QStringLiteral("External applications connected to ZeroSlack."),
         {
             field(QStringLiteral("integration.pinloomExecutablePath"),
                   QString::fromLatin1(
                       SettingsCenterKeys::IntegrationPinloomExecutablePath),
-                  Category::Integration,
+                  Category::General,
                   QStringLiteral("Pinloom executable"),
                   QStringLiteral(
                       "Optional Pinloom executable path. Leave empty for "
@@ -289,19 +256,12 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
                   true),
         },
     });
-    result.append({
-        Category::Layout,
-        QStringLiteral("layout"),
-        QStringLiteral("Layout"),
-        QStringLiteral(
-            "Workspace layout persistence policy. The current panel geometry "
-            "continues to use WorkspaceSessionStateService."),
-        {
+    result.last().fields.append({
             field(QStringLiteral("layout.restoreWorkspaceSession"),
                   QString::fromLatin1(
                       SettingsCenterKeys::
                           LayoutRestoreWorkspaceSession),
-                  Category::Layout,
+                  Category::General,
                   QStringLiteral("Restore workspace"),
                   QStringLiteral(
                       "Restore the last tabs, views and window state."),
@@ -310,13 +270,12 @@ QList<SettingsCenterCategoryDescriptor> makeCategories()
             field(QStringLiteral("layout.rememberPanelState"),
                   QString::fromLatin1(
                       SettingsCenterKeys::LayoutRememberPanelState),
-                  Category::Layout,
+                  Category::General,
                   QStringLiteral("Remember panels"),
                   QStringLiteral(
                       "Persist panel order, visibility, pins and height."),
                   Kind::Boolean,
                   true),
-        },
     });
     return result;
 }
@@ -651,17 +610,27 @@ SettingsCenterSchema::categories()
     return descriptors;
 }
 
+const SettingsCenterFieldDescriptor& SettingsCenterSchema::legacyShortcuts()
+{
+    static const auto descriptor = ::field(QStringLiteral("shortcut.overrides"),
+        QString::fromLatin1(SettingsCenterKeys::ShortcutOverrides), SettingsCenterCategory::Editor,
+        QStringLiteral("Legacy shortcuts"), {}, SettingsCenterValueKind::StringMap, QVariantMap());
+    return descriptor;
+}
+
 QList<SettingsCenterFieldDescriptor> SettingsCenterSchema::fields()
 {
     QList<SettingsCenterFieldDescriptor> result;
     for (const SettingsCenterCategoryDescriptor& category : categories())
         result.append(category.fields);
+    result.append(legacyShortcuts());
     return result;
 }
 
 const SettingsCenterFieldDescriptor* SettingsCenterSchema::field(
     const QString& id)
 {
+    if (id == legacyShortcuts().id) return &legacyShortcuts();
     for (const SettingsCenterCategoryDescriptor& category : categories()) {
         for (const SettingsCenterFieldDescriptor& descriptor :
              category.fields) {

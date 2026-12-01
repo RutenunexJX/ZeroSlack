@@ -132,6 +132,7 @@ private:
         const ScopedSearchPanelContext& context) const;
     void renderResponse();
     void renderReplaceChecklist();
+    void invalidateSearch();
     void activateResultItem(QTreeWidgetItem* item);
     void showResultContextMenu(const QPoint& position);
     void updateReplaceSelection(QTreeWidgetItem* item);

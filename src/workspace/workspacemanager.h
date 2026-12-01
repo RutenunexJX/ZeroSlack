@@ -20,6 +20,7 @@
 #include <QThreadPool>
 #include <QFutureWatcher>
 
+class DirectoryWatchIdentity;
 class QDirIterator;
 class QTimer;
 class QWidget;
@@ -144,6 +145,9 @@ private:
         };
 
         std::unique_ptr<QFileSystemWatcher> watcher;
+        std::unique_ptr<DirectoryWatchIdentity> generations;
+        QSet<QString> stalePaths;
+        QSet<QString> filesToReconcile;
         WorkspaceManager* owner = nullptr;
         std::unique_ptr<QTimer> continuation;
         QStringList additions;

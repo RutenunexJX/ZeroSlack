@@ -14,12 +14,8 @@ enum class SettingsCenterScope {
 
 enum class SettingsCenterCategory {
     Appearance,
-    Font,
-    Shortcut,
-    Annotation,
-    Analysis,
-    Integration,
-    Layout,
+    Editor,
+    General,
 };
 
 enum class SettingsCenterValueKind {
@@ -43,7 +39,7 @@ enum class SettingsCenterIssueKind {
 struct SettingsCenterFieldDescriptor {
     QString id;
     QString storageKey;
-    SettingsCenterCategory category = SettingsCenterCategory::Font;
+    SettingsCenterCategory category = SettingsCenterCategory::Editor;
     QString title;
     QString description;
     SettingsCenterValueKind valueKind = SettingsCenterValueKind::String;
@@ -60,7 +56,7 @@ struct SettingsCenterFieldDescriptor {
 };
 
 struct SettingsCenterCategoryDescriptor {
-    SettingsCenterCategory category = SettingsCenterCategory::Font;
+    SettingsCenterCategory category = SettingsCenterCategory::Editor;
     QString id;
     QString title;
     QString description;
@@ -83,6 +79,7 @@ class SettingsCenterSchema
 {
 public:
     static const QList<SettingsCenterCategoryDescriptor>& categories();
+    static const SettingsCenterFieldDescriptor& legacyShortcuts();
     static QList<SettingsCenterFieldDescriptor> fields();
     static const SettingsCenterFieldDescriptor* field(const QString& id);
     static QVariantMap defaultValues();

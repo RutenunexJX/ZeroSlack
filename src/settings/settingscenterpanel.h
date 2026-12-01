@@ -14,7 +14,12 @@
 #include <QVariantMap>
 #include <QWidget>
 
-class QAbstractItemModel;
+class QButtonGroup;
+class QGridLayout;
+class QTabBar;
+class QVBoxLayout;
+class SettingsAppearancePreview;
+class SettingsTintSample;
 class QBoxLayout;
 class QCheckBox;
 class QComboBox;
@@ -60,15 +65,12 @@ public:
     QList<SettingsCenterValidationIssue> currentIssues() const;
 
     QWidget* fieldEditor(const QString& fieldId) const;
-    QAbstractItemModel* stringMapModel(
-        const QString& fieldId) const;
 
     static QString categoryPageObjectName(
         const QString& categoryId);
     static QString fieldEditorObjectName(const QString& fieldId);
     static QString fieldOverrideObjectName(const QString& fieldId);
     static QString fieldStateObjectName(const QString& fieldId);
-    static QString stringMapModelObjectName(const QString& fieldId);
 
 public slots:
     void setWorkspaceRoot(const QString& workspaceRoot);
@@ -87,91 +89,72 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
-    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     struct FieldBinding {
         SettingsCenterFieldDescriptor descriptor;
         QWidget* editor = nullptr;
-        QCheckBox* overrideCheck = nullptr;
-        QLabel* stateLabel = nullptr;
-        QLineEdit* filePathEditor = nullptr;
-        QStandardItemModel* stringMapModel = nullptr;
-        QBoxLayout* rowLayout = nullptr;
-        QLabel* titleLabel = nullptr;
+        QLabel* error = nullptr;
+        QPushButton* inherit = nullptr;
+        QLabel* percent = nullptr;
+        QWidget* row = nullptr;
     };
-
+    struct Section {
+        QStringList ids;
+        QVBoxLayout* layout = nullptr;
+        QWidget* actions = nullptr;
+        QPushButton* apply = nullptr;
+    };
+    struct WorkspaceDraft { SettingsCenterSnapshot baseline; QVariantMap values; };
     void buildUi();
     void updateResponsiveLayout();
-    QWidget* createEditor(const SettingsCenterFieldDescriptor& descriptor,
-                          QWidget* parent,
-                          FieldBinding* binding);
-    void connectEditor(const QString& fieldId);
     void updateWorkspaceScopeAvailability();
+    void refreshStyle();
     void populateFields();
-    void populateField(FieldBinding* binding);
-    void updateFieldStates();
-    void updateBlockPreview();
-    void updateFieldState(FieldBinding* binding);
-    void updateButtons();
-    void updateScopePresentation();
-    void updateDraftFromEditor(const QString& fieldId);
-    void applyImmediateField(const QString& fieldId);
-    void setOverride(const QString& fieldId, bool enabled);
-
-    QVariant editorValue(const FieldBinding& binding) const;
-    void setEditorValue(FieldBinding* binding, const QVariant& value);
-    QVariant inheritedValue(
-        const SettingsCenterFieldDescriptor& descriptor,
-        SettingsCenterScope scope) const;
+    void refreshPresentation();
+    void setEditorValue(const FieldBinding& binding, const QVariant& value);
+    void edit(const QString& id, const QVariant& value);
+    void createSection(const QString& key, QWidget* page, QVBoxLayout* layout, const QString& title = {});
+    void finishSection(const QString& key);
+    void addField(const QString& key, const QString& id);
+    void addIllustrations(const QString& key);
+    void chooseImage();
+    void revertFields(const QStringList& ids);
+    SettingsCenterSaveResult saveFields(const QString& scopeKey, const QStringList& ids);
+    void applyImmediateField(const QString& id);
+    void reportIssues(const QList<SettingsCenterValidationIssue>& issues, const QString& message, bool failed = false);
+    void reportStatus(const QString& message, bool error);
+    QString activeScopeKey() const;
     QVariantMap effectiveDraftValues() const;
     QVariantMap& activeDraftValues();
     const QVariantMap& activeDraftValues() const;
     const QVariantMap& loadedValues(SettingsCenterScope scope) const;
-
-    QList<SettingsCenterValidationIssue>
-    localStringMapIssues(SettingsCenterScope scope) const;
-    void reportIssues(
-        const QList<SettingsCenterValidationIssue>& issues,
-        const QString& fallbackMessage,
-        bool forceError = false);
-    void reportStatus(const QString& message, bool hasError);
-
     const SettingsCenterService* settingsService = nullptr;
     QString activeWorkspaceRoot;
     SettingsCenterScope activeScope = SettingsCenterScope::Global;
     SettingsCenterSnapshot loadedSnapshot;
-    QVariantMap globalDraft;
-    QVariantMap workspaceDraft;
-    using StringMapRows = QHash<QString, QList<QStringList>>;
-    StringMapRows globalRows;
-    StringMapRows workspaceRows;
-    StringMapRows& activeRows();
-    static QList<SettingsCenterValidationIssue> rowIssues(
-        const StringMapRows& rows, const QVariantMap& values, SettingsCenterScope scope);
-    struct WorkspaceDraft {
-        SettingsCenterSnapshot baseline;
-        QVariantMap values;
-        StringMapRows rows;
-    };
+    QVariantMap globalDraft, workspaceDraft;
     QHash<QString, WorkspaceDraft> workspaceDrafts;
     QList<SettingsCenterValidationIssue> displayedIssues;
-
+    QHash<QString, FieldBinding> fieldBindings;
+    QHash<QString, Section> sections;
     QComboBox* scopeCombo = nullptr;
     QListWidget* categoryList = nullptr;
     QStackedWidget* categoryStack = nullptr;
-    QLabel* scopeSummaryLabel = nullptr;
+    QBoxLayout* rootBox = nullptr;
+    QWidget* navigation = nullptr;
     QLabel* statusLabel = nullptr;
-    QPushButton* applyButton = nullptr;
-    QPushButton* revertButton = nullptr;
+    QTabBar* editorTabs = nullptr;
+    QGridLayout* illustrationLayout = nullptr;
+    QButtonGroup* illustrations = nullptr;
+    QWidget* imageFileRow = nullptr;
+    QLabel* imageFileName = nullptr;
+    SettingsAppearancePreview* backgroundPreview = nullptr;
+    SettingsTintSample* tintSample = nullptr;
     QTextEdit* blockPreview = nullptr;
     QLabel* blockFontResult = nullptr;
     QPushButton* blockFontReset = nullptr;
-    QHash<QString, FieldBinding> fieldBindings;
     bool populating = false;
-    QBoxLayout* rootBox = nullptr;
-    QBoxLayout* navigationBox = nullptr;
-    bool updatingLayout = false;
 };
 
 #endif // SETTINGSCENTERPANEL_H

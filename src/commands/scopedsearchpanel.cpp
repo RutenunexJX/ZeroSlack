@@ -149,24 +149,21 @@ void ScopedSearchPanel::setSearchService(
 {
     searchService =
         service ? service : SearchService::getInstance();
-    invalidateReplacePreview(
-        QStringLiteral("Search service changed; run Search again."));
+    invalidateSearch();
 }
 
 void ScopedSearchPanel::setContextProvider(
     ContextProvider provider)
 {
     contextProvider = std::move(provider);
-    invalidateReplacePreview(
-        QStringLiteral("Search context changed; run Search again."));
+    invalidateSearch();
 }
 
 void ScopedSearchPanel::setSearchContext(
     const ScopedSearchPanelContext& context)
 {
     fallbackContext = context;
-    invalidateReplacePreview(
-        QStringLiteral("Search context changed; run Search again."));
+    invalidateSearch();
 }
 
 void ScopedSearchPanel::setReplaceWorkflow(
@@ -366,7 +363,7 @@ ReplacePreviewPlan ScopedSearchPanel::buildReplacePreview()
 
 void ScopedSearchPanel::confirmReplace()
 {
-    if (replaceWorkflow) {
+    if (replaceWorkflow && replaceWorkflow->hasPendingPreview()) {
         replaceWorkflow->confirm(
             documentsForScope(currentContext()));
     }
@@ -635,6 +632,10 @@ void ScopedSearchPanel::buildUi()
             &QLineEdit::returnPressed,
             this,
             &ScopedSearchPanel::refresh);
+    connect(queryEdit, &QLineEdit::textChanged, this, &ScopedSearchPanel::invalidateSearch);
+    connect(scopeCombo, &QComboBox::currentIndexChanged, this, &ScopedSearchPanel::invalidateSearch);
+    for (auto* option : {caseSensitiveCheck, wholeWordCheck, semanticCheck})
+        connect(option, &QCheckBox::toggled, this, &ScopedSearchPanel::invalidateSearch);
     connect(buildPreviewButton,
             &QPushButton::clicked,
             this,
@@ -1023,6 +1024,17 @@ void ScopedSearchPanel::updateReplaceSelection(
     invalidateReplacePreview(
         QStringLiteral(
             "Selection changed; build the preview again."));
+}
+
+void ScopedSearchPanel::invalidateSearch()
+{
+    searchedContext = {};
+    currentResponse = {};
+    renderResponse();
+    renderReplaceChecklist();
+    const auto message = tr("Search conditions changed. Run Search again.");
+    searchStatusLabel->setText(message);
+    invalidateReplacePreview(message);
 }
 
 void ScopedSearchPanel::invalidateReplacePreview(

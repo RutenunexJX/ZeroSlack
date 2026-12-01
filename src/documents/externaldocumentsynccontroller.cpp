@@ -1,6 +1,7 @@
 #include "externaldocumentsynccontroller.h"
 
 #include "editorfileidentity.h"
+#include "directorywatchidentity.h"
 #include "shareddocument.h"
 
 #include <QFileInfo>
@@ -15,6 +16,17 @@ ExternalDocumentSyncController::ExternalDocumentSyncController(
     : QObject(parent)
     , watcher(std::make_unique<QFileSystemWatcher>(this))
 {
+    directoryIdentity = std::make_unique<DirectoryWatchIdentity>(*watcher, [this](const QString& root) {
+        QStringList affected;
+        for (const auto& entry : std::as_const(trackedDocuments))
+            if (DirectoryWatchIdentity::contains(root, entry.directory)) affected.append(entry.fileName);
+        QStringList stale;
+        for (const auto& path : watcher->files() + watcher->directories())
+            if (DirectoryWatchIdentity::contains(root, path)) stale.append(path);
+        if (!stale.isEmpty()) watcher->removePaths(stale);
+        refreshSubscriptions();
+        for (const auto& file : affected) processFileChange(file);
+    });
     connect(watcher.get(),
             &QFileSystemWatcher::fileChanged,
             this,
@@ -611,10 +623,10 @@ void ExternalDocumentSyncController::refreshSubscriptions()
          std::as_const(trackedDocuments)) {
         if (QFileInfo(tracked.fileName).isFile())
             desiredFiles.insert(tracked.fileName);
-        if (QFileInfo(tracked.directory).isDir())
-            desiredDirectories.insert(tracked.directory);
+        desiredDirectories.insert(tracked.directory);
     }
 
+    directoryIdentity->setDirectories(desiredDirectories);
     const QStringList watchedFiles = watcher->files();
     QStringList removeFiles;
     for (const QString& path : watchedFiles) {
@@ -655,7 +667,7 @@ void ExternalDocumentSyncController::refreshSubscriptions()
     QStringList addDirectories;
     for (const QString& path :
          std::as_const(desiredDirectories)) {
-        if (!currentDirectories.contains(path))
+        if (!currentDirectories.contains(path) && QFileInfo(path).isDir())
             addDirectories.append(path);
     }
     if (!addDirectories.isEmpty())

@@ -1,3 +1,4 @@
+#include <QPushButton>
 #include "editorappearance.h"
 #include "editorappearancesettings.h"
 #include "editorbackground.h"
@@ -154,25 +155,26 @@ void EditorBackgroundTest::presetsAndSettingsPersist()
     SettingsCenterService service(settingsPath);
     QCOMPARE(service.load().value(QStringLiteral("appearance.editorBackground")).toString(), QStringLiteral("Resting"));
     SettingsCenterPanel panel(&service);
-    auto* preset = qobject_cast<QComboBox*>(panel.fieldEditor(QStringLiteral("appearance.editorBackground")));
-    auto* opacity = qobject_cast<QSlider*>(panel.fieldEditor(QStringLiteral("appearance.editorBackgroundOpacity")));
-    auto* path = panel.findChild<QLineEdit*>(QStringLiteral("settingsCenterFilePathEdit.appearance.editorBackgroundImagePath"));
-    QVERIFY(preset && opacity && path);
-    QVERIFY(!path->isEnabled());
-    preset->setCurrentText(QStringLiteral("Balancing"));
+    auto* preset = panel.findChild<QPushButton*>("settingsIllustration.Balancing");
+    auto* opacity = qobject_cast<QSlider*>(panel.fieldEditor("appearance.editorBackgroundOpacity"));
+    auto* change = panel.findChild<QPushButton*>("settingsChangeBackgroundImage");
+    QVERIFY(preset && opacity && change);
+    QVERIFY(!change->isVisibleTo(&panel));
+    preset->click();
     opacity->setValue(63);
     panel.applyCurrentScope();
     SettingsCenterService reloaded(settingsPath);
-    QCOMPARE(reloaded.load().value(QStringLiteral("appearance.editorBackground")).toString(), QStringLiteral("Balancing"));
-    QCOMPARE(reloaded.load().value(QStringLiteral("appearance.editorBackgroundOpacity")).toInt(), 63);
-    EditorAppearanceSettings appearance(std::make_unique<QSettings>(settingsPath, QSettings::IniFormat));
-    QCOMPARE(appearance.options().backgroundPreset, QStringLiteral("Balancing"));
-    QCOMPARE(appearance.options().backgroundOpacity, 63);
-    preset->setCurrentText(QStringLiteral("Custom image"));
-    QVERIFY(path->isEnabled());
-    path->setText(directory.filePath(QStringLiteral("custom.png")));
-    panel.applyCurrentScope();
-    QCOMPARE(reloaded.load().value(QStringLiteral("appearance.editorBackgroundImagePath")).toString(), path->text());
+    QCOMPARE(reloaded.load().value("appearance.editorBackground").toString(),QString("Balancing"));
+    QCOMPARE(reloaded.load().value("appearance.editorBackgroundOpacity").toInt(),63);
+    EditorAppearanceSettings appearance(std::make_unique<QSettings>(settingsPath,QSettings::IniFormat));
+    QCOMPARE(appearance.options().backgroundPreset,QString("Balancing"));
+    QCOMPARE(appearance.options().backgroundOpacity,63);
+    const QString image=directory.filePath("custom.png");
+    QImage custom(20,20,QImage::Format_RGB32);custom.fill(Qt::green);QVERIFY(custom.save(image));
+    auto values=reloaded.load().globalValues;values["appearance.editorBackground"]="Custom image";
+    values["appearance.editorBackgroundImagePath"]=image;QVERIFY(reloaded.saveGlobal(values).saved);
+    panel.reload();QVERIFY(change->isVisibleTo(&panel));
+    QCOMPARE(reloaded.load().value("appearance.editorBackgroundImagePath").toString(),image);
     const auto workspaceValues = SettingsCenterSchema::validateLayer(
         {{QStringLiteral("appearance.editorBackground"), QStringLiteral("None")}}, SettingsCenterScope::Workspace);
     QVERIFY(!workspaceValues.values.contains(QStringLiteral("appearance.editorBackground")));

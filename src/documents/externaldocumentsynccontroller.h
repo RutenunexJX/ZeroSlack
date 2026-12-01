@@ -65,6 +65,8 @@ struct ExternalDocumentConflictActionResult {
     }
 };
 
+class DirectoryWatchIdentity;
+
 class ZEROSLACK_API ExternalDocumentSyncController : public QObject
 {
     Q_OBJECT
@@ -147,6 +149,7 @@ private:
     using DiskSnapshot = DocumentFileReadResult;
 
     std::unique_ptr<QFileSystemWatcher> watcher;
+    std::unique_ptr<DirectoryWatchIdentity> directoryIdentity;
     QHash<SharedDocument*, TrackedDocument> trackedDocuments;
 
     static QString normalizedPath(const QString& path);

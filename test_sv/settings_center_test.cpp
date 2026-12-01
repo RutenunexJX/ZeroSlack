@@ -146,30 +146,11 @@ int main(int argc, char* argv[])
 
     const QList<SettingsCenterCategoryDescriptor>& categories =
         SettingsCenterSchema::categories();
-    check(categories.size() == 7,
-          "schema exposes exactly seven settings categories");
-    check(SettingsCenterSchema::categoryId(
-              SettingsCenterCategory::Appearance)
-              == QStringLiteral("appearance")
-              && SettingsCenterSchema::categoryId(
-                     SettingsCenterCategory::Font)
-              == QStringLiteral("font")
-              && SettingsCenterSchema::categoryId(
-                     SettingsCenterCategory::Shortcut)
-                     == QStringLiteral("shortcut")
-              && SettingsCenterSchema::categoryId(
-                     SettingsCenterCategory::Annotation)
-                     == QStringLiteral("annotation")
-              && SettingsCenterSchema::categoryId(
-                     SettingsCenterCategory::Analysis)
-                     == QStringLiteral("analysis")
-              && SettingsCenterSchema::categoryId(
-                     SettingsCenterCategory::Integration)
-                     == QStringLiteral("integration")
-              && SettingsCenterSchema::categoryId(
-                     SettingsCenterCategory::Layout)
-                     == QStringLiteral("layout"),
-          "category identifiers are stable for UI binding");
+    check(categories.size() == 3 && categories[0].id == "appearance" && categories[1].id == "editor"
+              && categories[2].id == "general", "three stable settings pages");
+    for (const auto& category : categories)
+        for (const auto& descriptor : category.fields)
+            check(descriptor.id != "shortcut.overrides", "legacy shortcut data is outside editable fields");
     check(SettingsCenterSchema::field(
               QStringLiteral("appearance.theme"))
               && SettingsCenterSchema::field(
@@ -327,13 +308,17 @@ int main(int argc, char* argv[])
                    QStringLiteral("appearance.theme")),
           "workspace theme overrides are rejected");
 
+    auto proposed = snapshot.globalValues;
+    proposed["shortcut.overrides"] = QVariantMap{{"file.save", "Alt+R"}};
     const SettingsCenterSaveResult globalSave =
-        service.saveGlobal(snapshot.globalValues,
+        service.saveGlobal(proposed,
                            snapshot.globalRevision);
     check(globalSave.saved && !globalSave.conflict,
           "global layer saves with revision checking");
     {
         QSettings settings(globalPath, QSettings::IniFormat);
+        check(settings.value("settingsCenter/shortcut/overrides").toMap() == QVariantMap{{"file.save", "Ctrl+S"}},
+              "a caller cannot replace the legacy INI shortcut map");
         check(settings.value(
                   QStringLiteral("editorAppearance/fontSizePt")).toInt()
                   == 18,
@@ -403,6 +388,7 @@ int main(int argc, char* argv[])
           "unsupported theme values fall back to Light explicitly");
 
     QVariantMap workspaceValues = snapshot.workspaceValues;
+    workspaceValues.remove("shortcut.overrides");
     workspaceValues.insert(
         QStringLiteral("analysis.maxDiagnostics"),
         0);
@@ -421,6 +407,8 @@ int main(int argc, char* argv[])
         QJsonDocument::fromJson(firstSaveBytes).object();
     const QJsonObject savedValues =
         firstSaveObject.value(QStringLiteral("values")).toObject();
+    check(savedValues.value("shortcut.overrides") == initialWorkspaceValues.value("shortcut.overrides"),
+          "raw JSON legacy shortcuts survive a save including duplicate bindings");
     check(firstSaveObject.value(
               QStringLiteral("futureRoot")).toObject().value(
                   QStringLiteral("keep")).toBool()

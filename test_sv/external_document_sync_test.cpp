@@ -2,6 +2,9 @@
 #include "documentreviewcoordinator.h"
 #include "mycodeeditor.h"
 #include "shareddocument.h"
+#include "workspacemanager.h"
+#include <QFileSystemWatcher>
+#include <QTest>
 #include "tabmanager.h"
 
 #include <QApplication>
@@ -170,9 +173,67 @@ bool createDirectoryJunction(const QString& target,
 #endif
 }
 
+static void verifyDirectoryReplacement()
+{
+    QTemporaryDir temp;
+    const QString workspace = temp.filePath("workspace");
+    const QString dir = workspace + "/rtl";
+    const QString incoming = temp.filePath("incoming");
+    const QString file = dir + "/signal.sv";
+    expect("directory replacement fixture created", temp.isValid() && QDir().mkpath(dir)
+           && QDir().mkpath(incoming) && replaceFile(file, "original")
+           && replaceFile(incoming + "/signal.sv", "replacement"));
+    WorkspaceManager workspaceManager;
+    workspaceManager.setRecentWorkspacePersistenceEnabledForTesting(false);
+    auto until = [](auto predicate) { return QTest::qWaitFor(predicate, 4000); };
+    expect("workspace file and directory subscriptions settled", workspaceManager.openWorkspace(workspace)
+           && until([&] {return !workspaceManager.isWorkspaceScanActive()
+                       && workspaceManager.getAllFiles().contains(file);}));
+    QTabWidget tabs;
+    TabManager tabsManager(&tabs);
+    expect("real editor opened the original file", tabsManager.openFileInTab(file));
+    auto* editor = tabsManager.getCurrentEditor();
+    if (!editor) return;
+    auto* document = tabsManager.sharedDocumentForEditor(editor);
+    auto* sync = tabsManager.externalDocumentSyncController();
+    QSignalSpy reloads(sync, &ExternalDocumentSyncController::documentReloaded);
+    QSignalSpy conflicts(sync, &ExternalDocumentSyncController::documentConflictDetected);
+    int workspaceChanges = 0;
+    QObject::connect(&workspaceManager, &WorkspaceManager::fileChanged, &workspaceManager,
+                     [&](const QString& path) { if (lexicalPath(path) == lexicalPath(file)) ++workspaceChanges; });
+    const bool swapped = QDir().rename(dir, temp.filePath("retired")) && QDir().rename(incoming, dir);
+    expect("externally replace the entire parent at its original path", swapped);
+    if (!swapped) return;
+    expect("editor reads new directory generation", until([&] {return editor->toPlainText() == "replacement";}));
+    for (const auto& content : {QStringLiteral("generation-two"), QStringLiteral("generation-three-longer")}) {
+        const int beforeEvents = workspaceChanges;
+        const int beforeReloads = reloads.size();
+        QFile output(file);
+        const auto bytes = content.toUtf8();
+        const bool wrote = output.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            && output.write(bytes) == bytes.size();
+        output.close();
+        until([&] { return workspaceChanges > beforeEvents && reloads.size() > beforeReloads
+                          && editor->toPlainText() == content; });
+        std::printf("generation=%s workspaceNotifications=%d editorReloads=%lld\n",
+                    qPrintable(content), workspaceChanges-beforeEvents, static_cast<long long>(reloads.size()-beforeReloads));
+        expect("each new external write produces a workspace notification", wrote && workspaceChanges > beforeEvents);
+        expect("editor reloads the correct contents after each external write",
+               reloads.size() > beforeReloads && editor->toPlainText() == content);
+    }
+    editor->insertPlainText("local-");
+    const auto local = editor->toPlainText();
+    expect("dirty editor reports conflict without discarding user text", replaceFile(file, "external-four")
+           && until([&] {return !conflicts.isEmpty();}) && document && document->dirty()
+           && editor->toPlainText() == local && readFile(file) == "external-four");
+}
+
 int main(int argc, char** argv)
 {
     QApplication application(argc, argv);
+    verifyDirectoryReplacement();
+    if (application.arguments().contains("--directory-replacement"))
+        return failures == 0 ? 0 : 1;
 
     QTemporaryDir temporary;
     const QString fileName =

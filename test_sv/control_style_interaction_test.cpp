@@ -1,3 +1,4 @@
+#include <QTabBar>
 #include "testuistyle.h"
 #include "applicationthememanager.h"
 #include "contextfloatingwindow.h"
@@ -219,25 +220,6 @@ private slots:
             QVERIFY(initialTabs);
             QVERIFY(initialTabs->tabBar()->inherits("ElaTabBar"));
         }
-        auto* expandSidebar = window.findChild<QToolButton*>("expandProjectSidebarButton");
-        QVERIFY(expandSidebar);
-        QTest::mouseClick(expandSidebar, Qt::LeftButton);
-        auto* settingsButton = window.findChild<QToolButton*>("settingsRailButton");
-        QVERIFY(settingsButton);
-        QTRY_VERIFY(settingsButton->isVisible());
-        QVERIFY(settingsButton->inherits("ElaToolButton"));
-        QTest::mouseClick(settingsButton, Qt::LeftButton); settle();
-        auto* settings = window.findChild<SettingsCenterPanel*>(); QVERIFY(settings);
-        auto* settingsHost = window.findChild<SettingsDialog*>(); QVERIFY(settingsHost);
-        QVERIFY(settingsHost->isVisible() && settings->window() == settingsHost);
-        QVERIFY(!settingsHost->isModal());
-        settings->selectCategory("analysis"); settle();
-        auto* enabled = qobject_cast<QCheckBox*>(settings->fieldEditor("analysis.enabled")); QVERIFY(enabled);
-        auto* overrideCheck = settings->findChild<QCheckBox*>(
-            SettingsCenterPanel::fieldOverrideObjectName("analysis.enabled")); QVERIFY(overrideCheck);
-        auto* apply = settings->findChild<QPushButton*>("settingsCenterApplyButton"); QVERIFY(apply);
-        auto* revert = settings->findChild<QPushButton*>("settingsCenterRevertButton"); QVERIFY(revert);
-        const auto font = enabled->font();
         SignalTraceTestFixture fixture;QVERIFY(fixture.build("module top(input wire start,output wire ready);assign ready=start;endmodule"));
         auto* panel=new SignalTracePanel;QVERIFY(fixture.show(*panel,"ready"));
         auto* traceDock=new QDockWidget(&window);traceDock->setWidget(panel);window.addDockWidget(Qt::BottomDockWidgetArea,traceDock);
@@ -256,19 +238,6 @@ private slots:
                 QVERIFY2(button->width() >= button->minimumSizeHint().width(), qPrintable(button->objectName()));
                 QVERIFY2(button->height() >= button->minimumSizeHint().height(), qPrintable(button->objectName()));
             }
-            reveal(overrideCheck);
-            QTest::keyClick(overrideCheck, Qt::Key_Space); settle();
-            QVERIFY(enabled->isEnabled());
-            reveal(enabled);
-            const bool original = enabled->isChecked();
-            QTest::keyClick(enabled, Qt::Key_Space); settle();
-            QCOMPARE(enabled->isChecked(), !original);
-            QVERIFY(apply->isEnabled()); QVERIFY(revert->isEnabled());
-            capture(settingsHost, QString("main-settings-%1").arg(int(mode)));
-            QTest::mouseClick(revert, Qt::LeftButton); settle();
-            QCOMPARE(enabled->isChecked(), original);
-            QVERIFY(!apply->isEnabled()); QCOMPARE(enabled->font(), font);
-
             floating.setView(resource, panel); floating.show(); settle();
             QVERIFY(inputs->isVisible());
             QTRY_VERIFY(!panel->busy());const auto root=panel->currentObject().id();
@@ -283,6 +252,49 @@ private slots:
             traceDock->setWidget(panel); panel->show(); floating.hide(); settle();
             QVERIFY(inputs->styleSheet().isEmpty());
             capture(panel, QString("docked-kernel-%1").arg(int(mode)));
+        }
+    }
+
+    void settingsSectionControls()
+    {
+        MainWindow window;
+        window.resize(1080, 780);
+        window.show();
+        settle();
+        auto* expandSidebar = window.findChild<QToolButton*>("expandProjectSidebarButton");
+        QVERIFY(expandSidebar);
+        QTest::mouseClick(expandSidebar, Qt::LeftButton);
+        auto* settingsButton = window.findChild<QToolButton*>("settingsRailButton");
+        QVERIFY(settingsButton);
+        QTRY_VERIFY(settingsButton->isVisible());
+        QVERIFY(settingsButton->inherits("ElaToolButton"));
+        QTest::mouseClick(settingsButton, Qt::LeftButton); settle();
+        auto* settings = window.findChild<SettingsCenterPanel*>(); QVERIFY(settings);
+        auto* settingsHost = window.findChild<SettingsDialog*>(); QVERIFY(settingsHost);
+        QVERIFY(settingsHost->isVisible() && settings->window() == settingsHost);
+        QVERIFY(!settingsHost->isModal());
+        settings->selectCategory("editor");
+        auto* sections = settings->findChild<QTabBar*>("settingsEditorSections");
+        QVERIFY(sections);
+        sections->setCurrentIndex(3);
+        settle();
+        auto* enabled = qobject_cast<QCheckBox*>(settings->fieldEditor("analysis.enabled")); QVERIFY(enabled);
+        auto* apply = settings->findChild<QPushButton*>("settingsCenterApply.analysis"); QVERIFY(apply);
+        auto* revert = settings->findChild<QPushButton*>("settingsCenterRevert.analysis"); QVERIFY(revert);
+        const auto font = enabled->font();
+        for (auto mode : modes) {
+            ApplicationThemeManager::instance().setMode(mode);
+            settle();
+            QVERIFY(enabled->isEnabled());
+            reveal(enabled);
+            const bool original = enabled->isChecked();
+            QTest::keyClick(enabled, Qt::Key_Space); settle();
+            QCOMPARE(enabled->isChecked(), !original);
+            QVERIFY(apply->isEnabled()); QVERIFY(revert->isEnabled());
+            capture(settingsHost, QString("main-settings-%1").arg(int(mode)));
+            QTest::mouseClick(revert, Qt::LeftButton); settle();
+            QCOMPARE(enabled->isChecked(), original);
+            QVERIFY(!apply->isEnabled()); QCOMPARE(enabled->font(), font);
         }
     }
 
