@@ -27,6 +27,7 @@ public:
         std::function<bool(const QPoint&,
                            Qt::MouseButton,
                            Qt::KeyboardModifiers)> handler);
+    void setClickHandler(std::function<bool(const QPoint&)> handler);
     void setDoubleClickHandler(std::function<bool(const QPoint&)> handler);
     void setZoomChangedHandler(std::function<void(qreal)> handler);
     void setViewportResizeHandler(std::function<void()> handler);
@@ -49,6 +50,7 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
@@ -56,6 +58,9 @@ private:
     bool gridVisible = false;
     bool borderVisible = true;
     QPoint pressPosition;
+    bool pendingClick = false;
+    bool clickHandled = false;
+    std::function<bool(const QPoint&)> clickHandler;
     bool clearSelectionOnEmptyLeftClick = false;
     bool fitUpscalingEnabled = true;
     qreal minimumZoom = 0.18;

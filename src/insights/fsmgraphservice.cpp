@@ -1,6 +1,6 @@
 #include "fsmgraphservice.h"
 
-#include "svtokenutils.h"
+#include "fsmprocedure.h"
 #include "symboltaxonomy.h"
 
 #include <QSet>
@@ -84,239 +84,6 @@ QString rawTypeTextForRecord(const SemanticSymbolRecord& record)
     return record.type.rawTypeText;
 }
 
-int skipSpaces(const QString& text, int pos)
-{
-    while (pos < text.size() && text.at(pos).isSpace())
-        ++pos;
-    return pos;
-}
-
-int skipSpacesBackward(const QString& text, int endExclusive)
-{
-    int pos = qMin(endExclusive, text.size());
-    while (pos > 0 && text.at(pos - 1).isSpace())
-        --pos;
-    return pos;
-}
-
-bool readIdentifierAt(
-    const QString& text,
-    int pos,
-    QString& identifier,
-    int& end)
-{
-    if (pos < 0 || pos >= text.size()
-        || !SvTokenUtils::isIdentifierStart(text.at(pos))) {
-        return false;
-    }
-    end = pos + 1;
-    while (end < text.size()
-           && SvTokenUtils::isIdentifierContinue(text.at(end), true)) {
-        ++end;
-    }
-    identifier = text.mid(pos, end - pos);
-    return true;
-}
-
-bool readIdentifierEndingAt(
-    const QString& text,
-    int endExclusive,
-    QString& identifier)
-{
-    const int end = skipSpacesBackward(text, endExclusive);
-    int start = end;
-    while (start > 0
-           && SvTokenUtils::isIdentifierContinue(text.at(start - 1), true)) {
-        --start;
-    }
-    if (start == end || !SvTokenUtils::isIdentifierStart(text.at(start)))
-        return false;
-    identifier = text.mid(start, end - start);
-    return true;
-}
-
-int findAssignmentOperator(const QString& code, int* operatorLength = nullptr)
-{
-    for (int i = 0; i < code.size(); ++i) {
-        const QChar ch = code.at(i);
-        const QChar next = i + 1 < code.size() ? code.at(i + 1) : QChar();
-        const QChar prev = i > 0 ? code.at(i - 1) : QChar();
-        if (ch == QLatin1Char('<') && next == QLatin1Char('=')) {
-            if (operatorLength)
-                *operatorLength = 2;
-            return i;
-        }
-        if (ch != QLatin1Char('='))
-            continue;
-        if (prev == QLatin1Char('=')
-            || prev == QLatin1Char('!')
-            || prev == QLatin1Char('<')
-            || prev == QLatin1Char('>')
-            || next == QLatin1Char('=')) {
-            continue;
-        }
-        if (operatorLength)
-            *operatorLength = 1;
-        return i;
-    }
-    return -1;
-}
-
-int matchingParenEnd(const QString& text, int openParen)
-{
-    if (openParen < 0 || openParen >= text.size()
-        || text.at(openParen) != QLatin1Char('(')) {
-        return -1;
-    }
-    int depth = 1;
-    for (int i = openParen + 1; i < text.size(); ++i) {
-        if (text.at(i) == QLatin1Char('('))
-            ++depth;
-        else if (text.at(i) == QLatin1Char(')')) {
-            --depth;
-            if (depth == 0)
-                return i;
-        }
-    }
-    return -1;
-}
-
-QString caseSelector(const QString& code)
-{
-    for (const QString& keyword :
-         {QStringLiteral("case"), QStringLiteral("casez"), QStringLiteral("casex")}) {
-        const int keywordPos = SvTokenUtils::indexOfWord(code, keyword);
-        if (keywordPos < 0)
-            continue;
-        const int parenStart = skipSpaces(code, keywordPos + keyword.size());
-        const int parenEnd = matchingParenEnd(code, parenStart);
-        if (parenEnd > parenStart)
-            return code.mid(parenStart + 1, parenEnd - parenStart - 1).trimmed();
-    }
-    return QString();
-}
-
-QString caseLabel(const QString& code)
-{
-    int pos = skipSpaces(code, 0);
-    QString label;
-    int end = pos;
-    if (SvTokenUtils::isWordAt(code, QStringLiteral("default"), pos)) {
-        label = QStringLiteral("default");
-        end = pos + QStringLiteral("default").size();
-    } else if (!readIdentifierAt(code, pos, label, end)) {
-        return QString();
-    }
-    end = skipSpaces(code, end);
-    return end < code.size() && code.at(end) == QLatin1Char(':')
-        ? label
-        : QString();
-}
-
-QString ifCondition(const QString& code)
-{
-    const int ifPos = SvTokenUtils::indexOfWord(code, QStringLiteral("if"));
-    if (ifPos < 0)
-        return QString();
-    const int parenStart = skipSpaces(code, ifPos + QStringLiteral("if").size());
-    const int parenEnd = matchingParenEnd(code, parenStart);
-    if (parenEnd <= parenStart)
-        return QString();
-    return code.mid(parenStart + 1, parenEnd - parenStart - 1).trimmed();
-}
-
-QList<QString> identifiersInText(const QString& text)
-{
-    QList<QString> identifiers;
-    int pos = 0;
-    while (pos < text.size()) {
-        QString identifier;
-        int end = pos;
-        if (readIdentifierAt(text, pos, identifier, end)) {
-            identifiers.append(identifier);
-            pos = end;
-        } else {
-            ++pos;
-        }
-    }
-    return identifiers;
-}
-
-QString stateNameFromCondition(const QString& condition,
-                               const QString& currentStateName,
-                               const QSet<QString>& stateNames)
-{
-    if (!SvTokenUtils::containsWord(condition, currentStateName, true))
-        return QString();
-    for (const QString& token : identifiersInText(condition)) {
-        if (token == currentStateName)
-            continue;
-        if (stateNames.contains(token))
-            return token;
-    }
-    return QString();
-}
-
-QString assignmentRhs(const QString& code)
-{
-    int operatorLength = 0;
-    const int assignment = findAssignmentOperator(code, &operatorLength);
-    QString rhs = assignment >= 0 ? code.mid(assignment + operatorLength).trimmed()
-                                  : QString();
-    if (!rhs.startsWith(QLatin1Char('#')))
-        return rhs;
-
-    int pos = skipSpaces(rhs, 1);
-    if (pos < rhs.size() && rhs.at(pos) == QLatin1Char('(')) {
-        const int parenEnd = matchingParenEnd(rhs, pos);
-        return parenEnd >= 0 ? rhs.mid(parenEnd + 1).trimmed() : rhs;
-    }
-
-    if (pos < rhs.size() && rhs.at(pos) == QLatin1Char('`'))
-        ++pos;
-    while (pos < rhs.size()) {
-        const QChar ch = rhs.at(pos);
-        if (ch.isSpace())
-            break;
-        if (ch == QLatin1Char('(')
-            || ch == QLatin1Char(';')
-            || ch == QLatin1Char(','))
-            break;
-        ++pos;
-    }
-    return rhs.mid(pos).trimmed();
-}
-
-QString assignmentTargetInCode(const QString& code)
-{
-    const int assignment = findAssignmentOperator(code);
-    if (assignment < 0)
-        return QString();
-    QString target;
-    return readIdentifierEndingAt(code, assignment, target)
-        ? target
-        : QString();
-}
-
-QString stripLineCommentText(const QString& line)
-{
-    const int commentIndex = line.indexOf(QStringLiteral("//"));
-    return commentIndex < 0 ? line : line.left(commentIndex);
-}
-
-bool isNonblockingAssignment(const QString& code)
-{
-    int operatorLength = 0;
-    const int assignment = findAssignmentOperator(code, &operatorLength);
-    return assignment >= 0 && operatorLength == 2;
-}
-
-QString firstIdentifier(const QString& text)
-{
-    const QList<QString> identifiers = identifiersInText(text);
-    return identifiers.isEmpty() ? QString() : identifiers.first();
-}
-
 bool isInsideModule(const SemanticSymbolRecord& record,
                     const SemanticSymbolRecord& moduleRecord);
 bool isStateCarrierRecord(const SemanticSymbolRecord& record);
@@ -328,22 +95,316 @@ SemanticSymbolRecord stateValueRecordByName(
     const QList<SemanticSymbolRecord>& allRecords,
     const SemanticSymbolRecord& stateRegister,
     const QString& name);
-QList<FsmPairCandidate> discoverStructuralFsmPairs(
-    const SemanticSymbolRecord& moduleRecord,
-    const QList<SemanticSymbolRecord>& moduleRecords,
-    const QList<SemanticSymbolRecord>& allRecords,
-    const QString& content,
-    const std::function<bool()>& isCancelled);
-QList<SemanticSymbolRecord> structuralStateValues(
-    const SemanticSymbolRecord& moduleRecord,
-    const QList<SemanticSymbolRecord>& moduleRecords,
-    const QList<SemanticSymbolRecord>& allRecords,
-    const SemanticSymbolRecord& stateRegister,
-    const SemanticSymbolRecord& nextStateSignal,
-    const QString& content,
-    const std::function<bool()>& isCancelled);
 QString stateDetailDisplayName(const SemanticSymbolRecord& state);
 void sortRecords(QList<SemanticSymbolRecord>& records);
+SemanticSymbolRecord syntheticStateRecord(const SemanticSymbolRecord&, const QString&);
+using FsmProcedure::Model;
+using FsmProcedure::Guard;
+using FsmProcedure::Write;
+
+QString stateName(QString name)
+{
+    const auto parts = name.split(QStringLiteral("::"));
+    for (const auto& part : parts) {
+        if (part.isEmpty()) return {};
+        for (const auto& ch : part)
+            if (!ch.isLetterOrNumber() && ch != '_' && ch != '$' && ch != QChar(39)) return {};
+    }
+    return parts.last();
+}
+
+bool resetLevel(const Guard& gate, const Model& model, int process, bool* active)
+{
+    QString name = gate.expression;
+    bool high = gate.positive;
+    if (!gate.selector.isEmpty() && !gate.caseItem && gate.values.size() == 1) {
+        const QString value = gate.values.first();
+        if (value != "1'b0" && value != "1'b1" && value != "0" && value != "1") return false;
+        name = gate.selector;
+        high = (value.endsWith('1') == gate.positive);
+    }
+    const auto event = model.resetLevels.constFind(qMakePair(process,name));
+    if (event != model.resetLevels.cend()) {
+        *active = high == event.value();
+        return true;
+    }
+    const auto lower = name.toLower();
+    const auto leaf = lower.section('.',-1);
+    if (leaf != "rst" && leaf != "reset" && leaf != "rstn" && leaf != "resetn" &&
+        leaf != "rst_n" && leaf != "reset_n" && leaf != "arst" && leaf != "arst_n") return false;
+    if (name.contains(' ') || name.contains('(') || name.contains('[')) return false;
+    const bool activeHigh = !lower.endsWith("_n") && !lower.endsWith("rstn") && !lower.endsWith("resetn");
+    *active = high == activeHigh;
+    return true;
+}
+
+QStringList selectedValues(const Guard& gate, const QString& reg)
+{
+    if (gate.selector == reg) return gate.values;
+    if (!gate.caseItem && gate.values.size() == 1 && gate.values.first() == reg)
+        return {gate.selector};
+    QStringList values;
+    for (const auto& operand : gate.operands) values.append(selectedValues(operand,reg));
+    return values;
+}
+
+QList<FsmPairCandidate> syntaxCandidates(const Model& model, const SemanticSymbolRecord& module,
+    const QList<SemanticSymbolRecord>& records, const QList<SemanticSymbolRecord>& all,
+    const std::function<bool()>& cancel, const QString& selectedSignal = {})
+{
+    QList<FsmPairCandidate> result;
+    // A wire copied into a register is a next-state carrier only if a
+    // combinational process actually computes it. Runtime input data is a target expression.
+    QSet<QString> combinationalTargets;
+    QList<QPair<QString,QString>> pairs;
+    QSet<QString> pairedRegisters;
+    for (const auto& write : model.writes)
+        if (!write.clocked) combinationalTargets.insert(write.target);
+    for (const auto& write : model.writes) {
+        if (!write.clocked || write.target == write.value || !combinationalTargets.contains(write.value)) continue;
+        if (!stateCarrierByName(records,write.value).isValid()) continue;
+        const auto pair = qMakePair(write.target,write.value);
+        if (!pairs.contains(pair)) pairs.append(pair);
+        pairedRegisters.insert(write.target);
+    }
+    for (const auto& write : model.writes) {
+        if (!write.clocked || pairedRegisters.contains(write.target)) continue;
+        for (const auto& gate : write.guards) {
+            if (selectedValues(gate,write.target).isEmpty()) continue;
+            const auto pair = qMakePair(write.target,QString());
+            if (!pairs.contains(pair)) pairs.append(pair);
+        }
+    }
+    for (const auto& pair : pairs) {
+        checkReportCancellation(cancel);
+        if (!selectedSignal.isEmpty() && pair.first != selectedSignal && pair.second != selectedSignal) continue;
+        auto reg = stateCarrierByName(records,pair.first);
+        auto next = stateCarrierByName(records,pair.second);
+        if (!reg.isValid()) continue;
+        QSet<QString> names;
+        bool selectsState = false;
+        for (const auto& assign : model.writes) {
+            if (assign.target != next.name && assign.target != reg.name) continue;
+            auto value = stateName(assign.value);
+            if (stateValueRecordByName(records,all,reg,value).isValid()) names.insert(value);
+            for (const auto& condition : assign.guards) {
+                const auto labels = selectedValues(condition,reg.name);
+                if (labels.isEmpty()) continue;
+                selectsState = true;
+                for (const auto& label : labels) {
+                    auto name = stateName(label);
+                    if (stateValueRecordByName(records,all,reg,name).isValid()
+                        || (!name.isEmpty() && name.front().isDigit())) names.insert(name);
+                }
+            }
+        }
+        if (!selectsState || names.size() < 2) continue;
+        FsmPairCandidate candidate{reg,next,{}};
+        for (const auto& name : names) {
+            auto state = stateValueRecordByName(records,all,reg,name);
+            if (!state.isValid()) state = syntheticStateRecord(module,name);
+            candidate.states.append(state);
+        }
+        sortRecords(candidate.states);
+        result.append(candidate);
+    }
+    return result;
+}
+
+struct Path {
+    bool possible = true;
+    bool selectedState = false;
+    QStringList terms;
+};
+
+void addTerm(Path& path, const QString& term)
+{
+    if (term.isEmpty() || path.terms.contains(term)) return;
+    if (path.terms.contains(FsmProcedure::negated(term))) path.possible = false;
+    else path.terms.append(term);
+}
+
+struct ReducedGuard {
+    // An empty expression is a known truth value after substituting the source state.
+    QString expression;
+    bool truth = true;
+    bool selectedState = false;
+};
+
+ReducedGuard evaluateGuard(const Guard& gate, const Write& write, const QString& reg,
+                           const QString& source, const Model& model, const QSet<QString>& names)
+{
+    ReducedGuard result;
+    bool resetActive = false;
+    if (write.clocked && gate.operands.isEmpty() && resetLevel(gate,model,write.process,&resetActive))
+        return {{},!resetActive,false};
+    if (gate.unresolved) {
+        result.expression = QStringLiteral("Unresolved condition (%1)").arg(gate.expression);
+    } else if (!gate.operands.isEmpty()) {
+        QStringList terms;
+        result.truth = !gate.alternative;
+        for (const auto& operand : gate.operands) {
+            const auto part = evaluateGuard(operand,write,reg,source,model,names);
+            result.selectedState |= part.selectedState;
+            if (part.expression.isEmpty()) {
+                if (part.truth == gate.alternative) {
+                    result.truth = part.truth;
+                    terms.clear();
+                    break;
+                }
+            } else {
+                terms.append(part.expression);
+            }
+        }
+        result.expression = gate.alternative ? terms.join(QStringLiteral(" || ")) : FsmProcedure::conjunction(terms);
+    } else {
+        const auto values = selectedValues(gate,reg);
+        if (values.isEmpty()) result.expression = gate.expression;
+        else {
+            result.selectedState = true;
+            bool matched = false, dynamic = false;
+            for (const auto& value : values) {
+                const auto name = stateName(value);
+                matched |= name == source;
+                dynamic |= !names.contains(name);
+            }
+            if (!matched && dynamic) result.expression = QStringLiteral("Unresolved condition (%1)").arg(gate.expression);
+            else result.truth = matched;
+        }
+    }
+    if (!gate.positive) {
+        if (result.expression.isEmpty()) result.truth = !result.truth;
+        else result.expression = FsmProcedure::negated(result.expression);
+    }
+    return result;
+}
+
+Path pathFor(const Write& write, const QString& reg, const QString& source, const Model& model,
+             const QSet<QString>& names)
+{
+    Path path;
+    for (const auto& gate : write.guards) {
+        const auto reduced = evaluateGuard(gate,write,reg,source,model,names);
+        path.selectedState |= reduced.selectedState;
+        if (reduced.expression.isEmpty()) path.possible &= reduced.truth;
+        else addTerm(path,reduced.expression);
+        if (!path.possible) break;
+    }
+    return path;
+}
+
+struct Outcome {
+    const Write* write;
+    Path path;
+};
+
+QList<Outcome> outcomes(const QList<const Write*>& writes, const QString& reg, const QString& from,
+                        const Model& model, const QSet<QString>& names)
+{
+    QList<Outcome> active;
+    for (const auto* write : writes) {
+        const auto later = pathFor(*write,reg,from,model,names);
+        if (!later.possible) continue;
+        for (auto& earlier : active) {
+            if (!earlier.path.possible || earlier.write->process != write->process) continue;
+            QStringList difference;
+            bool exclusive = false;
+            for (const auto& term : later.terms) {
+                if (earlier.path.terms.contains(FsmProcedure::negated(term))) { exclusive = true; break; }
+                if (!earlier.path.terms.contains(term)) difference.append(term);
+            }
+            if (exclusive) continue;
+            if (difference.isEmpty()) earlier.path.possible = false;
+            else addTerm(earlier.path,FsmProcedure::negated(FsmProcedure::conjunction(difference)));
+        }
+        active.append({write,later});
+    }
+    return active;
+}
+
+struct FsmBehavior {
+    QString reset;
+    QList<FsmTransition> edges;
+};
+
+FsmBehavior behavior(const Model& model, const FsmPairCandidate& candidate, const QString& file,
+                     const std::function<bool()>& cancel)
+{
+    FsmBehavior result;
+    const auto& reg = candidate.currentState.name;
+    const auto& next = candidate.nextState.name;
+    QStringList sources;
+    for (const auto& state : candidate.states) sources.append(state.name);
+    const QSet<QString> names(sources.cbegin(),sources.cend());
+    QSet<QString> resetValues;
+    bool definiteReset = false;
+    QList<const Write*> regWrites, nextWrites;
+    bool defaultSource = false;
+    for (const auto& write : model.writes) {
+        if (write.clocked && write.target == reg) {
+            regWrites.append(&write);
+            bool asserted = false;
+            bool gated = false;
+            for (const auto& gate : write.guards) {
+                bool active = false;
+                if (resetLevel(gate,model,write.process,&active)) asserted |= active;
+                else gated = true;
+            }
+            if (asserted) {
+                const auto value = stateName(write.value);
+                resetValues.insert(names.contains(value) ? value : QString());
+                definiteReset |= !gated;
+            }
+        } else if (!write.clocked && write.target == next) {
+            nextWrites.append(&write);
+        } else continue;
+        for (const auto& gate : write.guards)
+            if (gate.caseItem && gate.selector == reg && !gate.positive) defaultSource = true;
+    }
+    if (definiteReset && resetValues.size() == 1) result.reset = *resetValues.cbegin();
+    if (defaultSource) sources.append(QStringLiteral("default"));
+    for (const auto& from : sources) {
+        checkReportCancellation(cancel);
+        auto append = [&](const Write& write, Path path) {
+            if (!path.possible) return;
+            QString destination = stateName(write.value);
+            if (write.value == reg) {
+                if (!path.selectedState || from == "default") return;
+                destination = from;
+            }
+            FsmTransition edge;
+            if (!names.contains(destination)) {
+                edge.unresolvedTargetExpression = write.value;
+                destination = QStringLiteral("Unknown target");
+            }
+            edge.fromState = from;
+            edge.toState = destination;
+            edge.condition = FsmProcedure::conjunction(path.terms);
+            edge.assignmentTarget = write.target;
+            edge.line = write.line;
+            edge.codeLink = RtlInsightLink::fromFileLine(file,write.line,write.column);
+            result.edges.append(std::move(edge));
+        };
+        const auto updates = outcomes(regWrites,reg,from,model,names);
+        const auto decisions = outcomes(nextWrites,reg,from,model,names);
+        for (const auto& update : updates) {
+            if (!update.path.possible) continue;
+            if (update.write->value != next) {
+                if (from != "default" || update.path.selectedState) append(*update.write,update.path);
+                continue;
+            }
+            for (const auto& decision : decisions) {
+                auto path = decision.path;
+                if (from == "default" && !path.selectedState) continue;
+                for (const auto& term : update.path.terms) addTerm(path,term);
+                append(*decision.write,path);
+            }
+        }
+    }
+    return result;
+}
+
+
 }
 
 FsmGraphService* FsmGraphService::getInstance()
@@ -384,54 +445,25 @@ FsmGraphReport FsmGraphService::buildFsmGraph(const FsmGraphQuery& query) const
         semanticIndex()->getSymbolRecords();
     const QString content =
         semanticIndex()->getCachedFileContent(moduleRecord.location.fileName);
-    const QList<FsmPairCandidate> candidates =
-        discoverStructuralFsmPairs(moduleRecord,
-                                   moduleRecords,
-                                   allRecords,
-                                   content, query.isCancelled);
+    const auto model = FsmProcedure::read(content,moduleRecord.name,query.isCancelled);
+    const auto candidates = syntaxCandidates(model,moduleRecord,moduleRecords,allRecords,query.isCancelled);
     for (const FsmPairCandidate& candidate : candidates) {
         checkReportCancellation(query.isCancelled);
         FsmGraph graph;
         const SemanticSymbolRecord& stateRegister = candidate.currentState;
         const SemanticSymbolRecord& nextState = candidate.nextState;
         const QList<SemanticSymbolRecord>& states = candidate.states;
-        QList<FsmTransition> transitions = parseTransitions(moduleRecord,
-                                                            stateRegister,
-                                                            nextState,
-                                                            states, query.isCancelled);
-        if (states.isEmpty() || transitions.isEmpty())
-            continue;
-        QSet<QString> stateNames;
-        for (const SemanticSymbolRecord& state : states)
-            stateNames.insert(state.name);
-        QString initialStateName;
-        const QStringList moduleLines = content.split(QLatin1Char('\n'));
-        const int moduleLineCount =
-            static_cast<int>(moduleLines.size());
-        const int firstLine = qMax(0, moduleRecord.location.startLine - 1);
-        const int lastLine = moduleRecord.location.endLine > 0
-            ? qMin(moduleLineCount - 1,
-                   moduleRecord.location.endLine - 1)
-            : moduleLineCount - 1;
-        for (int line = firstLine; line <= lastLine; ++line) {
-            const QString code = stripLineComment(moduleLines.at(line));
-            if (assignmentTarget(code) != stateRegister.name)
-                continue;
-            const QList<QString> assigned =
-                assignedStateValues(code, stateNames);
-            if (!assigned.isEmpty()) {
-                initialStateName = assigned.constFirst();
-                break;
-            }
-        }
+        auto flow = behavior(model,candidate,moduleRecord.location.fileName,query.isCancelled);
+        if (flow.edges.isEmpty()) continue;
+        sortTransitions(flow.edges);
         fillDisplayMetadata(graph,
                             moduleRecord,
                             stateRegister,
                             nextState,
                             states,
-                            transitions);
+                            flow.edges);
         for (const FsmStateRow& row : graph.stateRows) {
-            if (row.stateRecord.name == initialStateName) {
+            if (row.stateRecord.name == flow.reset) {
                 graph.initialStateDisplayName = row.stateDisplayName;
                 break;
             }
@@ -472,20 +504,22 @@ FsmSymbolRoleReport FsmGraphService::probeRoleForSymbol(
         result.reasonDisplayName = notFoundReasonDisplayName(reason);
         return result;
     }
-    const auto candidates = discoverStructuralFsmPairs(module, symbolsInModule(module),
-        semanticIndex()->getSymbolRecords(),
-        semanticIndex()->getCachedFileContent(module.location.fileName), query.isCancelled);
+    const auto records = symbolsInModule(module);
+    if (!stateCarrierByName(records,symbolName).isValid()) {
+        result.reasonDisplayName = QStringLiteral("symbol is not part of a discovered FSM");
+        return result;
+    }
+    const auto model = FsmProcedure::read(semanticIndex()->getCachedFileContent(module.location.fileName),
+                                          module.name,query.isCancelled);
+    const auto candidates = syntaxCandidates(model,module,records,semanticIndex()->getSymbolRecords(),
+                                             query.isCancelled,symbolName);
     for (const auto& candidate : candidates) {
         checkReportCancellation(query.isCancelled);
         const bool next = candidate.nextState.name == symbolName;
         if (!next && candidate.currentState.name != symbolName) continue;
-        if (candidate.states.isEmpty()
-            || parseTransitions(module, candidate.currentState, candidate.nextState,
-                                candidate.states, query.isCancelled).isEmpty()) continue;
+        if (behavior(model,candidate,module.location.fileName,query.isCancelled).edges.isEmpty()) continue;
         result.inFsm = true;
         result.role = next ? FsmSymbolRole::NextState : FsmSymbolRole::CurrentState;
-        if (!next)
-            result.reasonDisplayName = QStringLiteral("Please select the next-state signal for this FSM");
         return result;
     }
     result.reasonDisplayName = candidates.isEmpty()
@@ -525,8 +559,6 @@ FsmSymbolRoleReport FsmGraphService::roleForSymbol(
             roleReport.inFsm = true;
             roleReport.role = FsmSymbolRole::CurrentState;
             roleReport.graph = graph;
-            roleReport.reasonDisplayName =
-                QStringLiteral("Please select the next-state signal for this FSM");
             return roleReport;
         }
     }
@@ -604,142 +636,6 @@ QList<SemanticSymbolRecord> FsmGraphService::symbolsInModule(
     }
     sortRecords(result);
     return result;
-}
-
-QList<FsmTransition> FsmGraphService::parseTransitions(
-    const SemanticSymbolRecord& moduleRecord,
-    const SemanticSymbolRecord& stateRegister,
-    const SemanticSymbolRecord& nextStateSignal,
-    const QList<SemanticSymbolRecord>& states,
-    const std::function<bool()>& isCancelled) const
-{
-    QList<FsmTransition> transitions;
-    if (states.isEmpty())
-        return transitions;
-
-    QSet<QString> stateNames;
-    for (const SemanticSymbolRecord& state : states)
-        stateNames.insert(state.name);
-
-    const QString content =
-        semanticIndex()->getCachedFileContent(moduleRecord.location.fileName);
-    if (content.isEmpty())
-        return transitions;
-
-    const QStringList lines = content.split('\n');
-    const int lineCount = static_cast<int>(lines.size());
-    int startIndex = moduleRecord.location.startLine > 0
-        ? moduleRecord.location.startLine - 1
-        : 0;
-    int endIndex = moduleRecord.location.endLine > 0
-        ? moduleRecord.location.endLine - 1
-        : lineCount - 1;
-    startIndex = std::max(0, startIndex);
-    endIndex = std::min(endIndex, lineCount - 1);
-    if (startIndex > endIndex)
-        return transitions;
-
-    bool inCase = false;
-    QString currentState;
-    QString pendingCondition;
-    QString pendingIfState;
-    QString pendingIfCondition;
-    QSet<QString> seenTransitions;
-    for (int i = startIndex; i <= endIndex; ++i) {
-        checkReportCancellation(isCancelled);
-        const QString code = stripLineComment(lines.at(i));
-        if (!inCase) {
-            if (caseSelector(code) == stateRegister.name) {
-                inCase = true;
-                pendingIfState.clear();
-                pendingIfCondition.clear();
-                continue;
-            }
-
-            const QString condition = ifCondition(code);
-            const QString ifState =
-                stateNameFromCondition(condition, stateRegister.name, stateNames);
-            if (!ifState.isEmpty()) {
-                pendingIfState = ifState;
-                pendingIfCondition = condition;
-            }
-
-            const QString target = assignmentTarget(code);
-            if (target.isEmpty())
-                continue;
-            if (nextStateSignal.localHandle < 0
-                || target != nextStateSignal.name
-                || pendingIfState.isEmpty()) {
-                continue;
-            }
-            const QList<QString> toStates = assignedStateValues(code, stateNames);
-            for (const QString& toState : toStates) {
-                appendTransition(transitions,
-                                 seenTransitions,
-                                 pendingIfState,
-                                 toState,
-                                 target,
-                                 transitionConditionForState(code,
-                                                             pendingIfCondition,
-                                                             toState),
-                                 moduleRecord.location.fileName,
-                                 i + 1);
-            }
-            if (!toStates.isEmpty()) {
-                pendingIfState.clear();
-                pendingIfCondition.clear();
-            }
-            continue;
-        }
-
-        if (SvTokenUtils::containsWord(code, QStringLiteral("endcase"))) {
-            inCase = false;
-            currentState.clear();
-            pendingCondition.clear();
-            continue;
-        }
-
-        const QString label = caseLabel(code);
-        if (!label.isEmpty()) {
-            currentState = label == QStringLiteral("default") || stateNames.contains(label)
-                ? label
-                : QString();
-            pendingCondition.clear();
-        }
-        if (currentState.isEmpty())
-            continue;
-
-        const QString condition = ifCondition(code);
-        if (!condition.isEmpty())
-            pendingCondition = condition;
-
-        const QString target = assignmentTarget(code);
-        if (target.isEmpty())
-            continue;
-        if (nextStateSignal.localHandle < 0
-            || target != nextStateSignal.name) {
-            continue;
-        }
-
-        const QList<QString> toStates = assignedStateValues(code, stateNames);
-        for (const QString& toState : toStates) {
-            appendTransition(transitions,
-                             seenTransitions,
-                             currentState,
-                             toState,
-                             target,
-                             transitionConditionForState(code,
-                                                         pendingCondition,
-                                                         toState),
-                             moduleRecord.location.fileName,
-                             i + 1);
-        }
-        if (!toStates.isEmpty())
-            pendingCondition.clear();
-    }
-
-    sortTransitions(transitions);
-    return transitions;
 }
 
 namespace {
@@ -823,6 +719,7 @@ SemanticSymbolRecord stateValueRecordByName(
     const SemanticSymbolRecord& stateRegister,
     const QString& name)
 {
+    if (name.isEmpty()) return missingFsmRecord();
     const QString stateRegisterType = rawTypeTextForRecord(stateRegister);
     for (const SemanticSymbolRecord& record : moduleRecords) {
         if (record.name == name && isStateValueLikeRecord(record))
@@ -847,377 +744,6 @@ SemanticSymbolRecord stateValueRecordByName(
     return missingFsmRecord();
 }
 
-int wordCount(const QString& code, const QString& word)
-{
-    int count = 0;
-    int pos = 0;
-    while ((pos = SvTokenUtils::indexOfWord(code, word, pos)) >= 0) {
-        ++count;
-        pos += word.size();
-    }
-    return count;
-}
-
-bool isClockedProcessStart(const QString& code)
-{
-    if (SvTokenUtils::containsWord(code, QStringLiteral("always_ff")))
-        return true;
-    return SvTokenUtils::containsWord(code, QStringLiteral("always"))
-        && (SvTokenUtils::containsWord(code, QStringLiteral("posedge"))
-            || SvTokenUtils::containsWord(code, QStringLiteral("negedge")));
-}
-
-bool isIgnoredStateToken(const QString& token)
-{
-    static const QSet<QString> ignored{
-        QStringLiteral("if"),
-        QStringLiteral("else"),
-        QStringLiteral("case"),
-        QStringLiteral("casez"),
-        QStringLiteral("casex"),
-        QStringLiteral("default"),
-        QStringLiteral("begin"),
-        QStringLiteral("end"),
-        QStringLiteral("endcase"),
-        QStringLiteral("logic"),
-        QStringLiteral("reg"),
-        QStringLiteral("wire"),
-    };
-    return ignored.contains(token);
-}
-
-bool addStateName(QSet<QString>& stateNames,
-                  const QList<SemanticSymbolRecord>& moduleRecords,
-                  const SemanticSymbolRecord& currentState,
-                  const SemanticSymbolRecord& nextState,
-                  const QString& token)
-{
-    if (token.isEmpty()
-        || token == currentState.name
-        || token == nextState.name
-        || isIgnoredStateToken(token)
-        || stateCarrierByName(moduleRecords, token).isValid()) {
-        return false;
-    }
-    stateNames.insert(token);
-    return true;
-}
-
-bool addAssignedStateName(QSet<QString>& stateNames,
-                          const QList<SemanticSymbolRecord>& moduleRecords,
-                          const QList<SemanticSymbolRecord>& allRecords,
-                          const SemanticSymbolRecord& currentState,
-                          const SemanticSymbolRecord& nextState,
-                          const QString& token)
-{
-    if (stateNames.contains(token)) {
-        return addStateName(stateNames,
-                            moduleRecords,
-                            currentState,
-                            nextState,
-                            token);
-    }
-    const SemanticSymbolRecord record =
-        stateValueRecordByName(moduleRecords, allRecords, currentState, token);
-    if (!record.isValid())
-        return false;
-    return addStateName(stateNames,
-                        moduleRecords,
-                        currentState,
-                        nextState,
-                        token);
-}
-
-QList<SemanticSymbolRecord> structuralStateValues(
-    const SemanticSymbolRecord& moduleRecord,
-    const QList<SemanticSymbolRecord>& moduleRecords,
-    const QList<SemanticSymbolRecord>& allRecords,
-    const SemanticSymbolRecord& stateRegister,
-    const SemanticSymbolRecord& nextStateSignal,
-    const QString& content,
-    const std::function<bool()>& isCancelled)
-{
-    QSet<QString> stateNames;
-    const QString stateRegisterType = rawTypeTextForRecord(stateRegister);
-    if (!stateRegisterType.isEmpty()) {
-        for (const SemanticSymbolRecord& record : allRecords) {
-            if (rawTypeTextForRecord(record) == stateRegisterType
-                && isStateValueLikeRecord(record)) {
-                stateNames.insert(record.name);
-            }
-        }
-    }
-
-    const QStringList lines = content.split(QLatin1Char('\n'));
-    const int lineCount = lines.size();
-    int startIndex = moduleRecord.location.startLine > 0
-        ? moduleRecord.location.startLine - 1
-        : 0;
-    int endIndex = moduleRecord.location.endLine > 0
-        ? moduleRecord.location.endLine - 1
-        : lineCount - 1;
-    startIndex = qBound(0, startIndex, lineCount - 1);
-    endIndex = qBound(startIndex, endIndex, lineCount - 1);
-
-    bool inCase = false;
-    for (int i = startIndex; i <= endIndex; ++i) {
-        checkReportCancellation(isCancelled);
-        const QString code = stripLineCommentText(lines.at(i));
-        if (!inCase && caseSelector(code) == stateRegister.name)
-            inCase = true;
-        if (inCase) {
-            const QString label = caseLabel(code);
-            if (!label.isEmpty() && label != QStringLiteral("default"))
-                addStateName(stateNames,
-                             moduleRecords,
-                             stateRegister,
-                             nextStateSignal,
-                             label);
-            if (SvTokenUtils::containsWord(code, QStringLiteral("endcase")))
-                inCase = false;
-        }
-
-        const QString condition = ifCondition(code);
-        if (!condition.isEmpty()
-            && SvTokenUtils::containsWord(condition, stateRegister.name, true)) {
-            for (const QString& token : identifiersInText(condition)) {
-                if (token != stateRegister.name)
-                    addStateName(stateNames,
-                                 moduleRecords,
-                                 stateRegister,
-                                 nextStateSignal,
-                                 token);
-            }
-        }
-
-        const QString target = assignmentTargetInCode(code);
-        if (target != nextStateSignal.name && target != stateRegister.name)
-            continue;
-        for (const QString& token : identifiersInText(assignmentRhs(code))) {
-            addAssignedStateName(stateNames,
-                                 moduleRecords,
-                                 allRecords,
-                                 stateRegister,
-                                 nextStateSignal,
-                                 token);
-        }
-    }
-
-    QList<SemanticSymbolRecord> states;
-    QSet<QString> seen;
-    for (const QString& name : std::as_const(stateNames)) {
-        if (seen.contains(name))
-            continue;
-        SemanticSymbolRecord record =
-            stateValueRecordByName(moduleRecords,
-                                   allRecords,
-                                   stateRegister,
-                                   name);
-        if (!record.isValid())
-            record = syntheticStateRecord(moduleRecord, name);
-        states.append(record);
-        seen.insert(name);
-    }
-    sortRecords(states);
-    return states;
-}
-
-QList<FsmPairCandidate> discoverStructuralFsmPairs(
-    const SemanticSymbolRecord& moduleRecord,
-    const QList<SemanticSymbolRecord>& moduleRecords,
-    const QList<SemanticSymbolRecord>& allRecords,
-    const QString& content,
-    const std::function<bool()>& isCancelled)
-{
-    QList<FsmPairCandidate> candidates;
-    if (content.isEmpty())
-        return candidates;
-
-    const QStringList lines = content.split(QLatin1Char('\n'));
-    const int lineCount = lines.size();
-    int startIndex = moduleRecord.location.startLine > 0
-        ? moduleRecord.location.startLine - 1
-        : 0;
-    int endIndex = moduleRecord.location.endLine > 0
-        ? moduleRecord.location.endLine - 1
-        : lineCount - 1;
-    startIndex = qBound(0, startIndex, lineCount - 1);
-    endIndex = qBound(startIndex, endIndex, lineCount - 1);
-
-    bool inClockedProcess = false;
-    bool sawBegin = false;
-    int depth = 0;
-    int processStartLine = -1;
-    QSet<QString> seenPairs;
-    for (int i = startIndex; i <= endIndex; ++i) {
-        checkReportCancellation(isCancelled);
-        const QString code = stripLineCommentText(lines.at(i));
-        if (!inClockedProcess && isClockedProcessStart(code)) {
-            inClockedProcess = true;
-            sawBegin = false;
-            depth = 0;
-            processStartLine = i;
-        }
-
-        if (inClockedProcess && isNonblockingAssignment(code)) {
-            const QString lhs = assignmentTargetInCode(code);
-            const QString rhs = firstIdentifier(assignmentRhs(code));
-            const SemanticSymbolRecord currentState =
-                stateCarrierByName(moduleRecords, lhs);
-            const SemanticSymbolRecord nextState =
-                stateCarrierByName(moduleRecords, rhs);
-            if (currentState.isValid()
-                && nextState.isValid()
-                && currentState.localHandle != nextState.localHandle) {
-                const QString pairKey =
-                    QStringLiteral("%1:%2")
-                        .arg(currentState.localHandle)
-                        .arg(nextState.localHandle);
-                if (!seenPairs.contains(pairKey)) {
-                    FsmPairCandidate candidate;
-                    candidate.currentState = currentState;
-                    candidate.nextState = nextState;
-                    candidate.states = structuralStateValues(moduleRecord,
-                                                             moduleRecords,
-                                                             allRecords,
-                                                             currentState,
-                                                             nextState,
-                                                             content, isCancelled);
-                    candidates.append(candidate);
-                    seenPairs.insert(pairKey);
-                }
-            }
-        }
-
-        if (!inClockedProcess)
-            continue;
-        const int begins = wordCount(code, QStringLiteral("begin"));
-        const int ends = wordCount(code, QStringLiteral("end"));
-        if (begins > 0)
-            sawBegin = true;
-        depth += begins;
-        depth -= ends;
-        if (sawBegin && i > processStartLine && depth <= 0)
-            inClockedProcess = false;
-        else if (!sawBegin && code.contains(QLatin1Char(';')))
-            inClockedProcess = false;
-    }
-
-    std::sort(candidates.begin(),
-              candidates.end(),
-              [](const FsmPairCandidate& lhs,
-                 const FsmPairCandidate& rhs) {
-                  if (lhs.currentState.location.startLine
-                      != rhs.currentState.location.startLine) {
-                      return lhs.currentState.location.startLine
-                          < rhs.currentState.location.startLine;
-                  }
-                  return lhs.nextState.location.startLine
-                      < rhs.nextState.location.startLine;
-              });
-    return candidates;
-}
-
-}
-
-QString FsmGraphService::assignmentTarget(const QString& code)
-{
-    const int assignment = findAssignmentOperator(code);
-    if (assignment < 0)
-        return QString();
-    QString target;
-    return readIdentifierEndingAt(code, assignment, target)
-        ? target
-        : QString();
-}
-
-QList<QString> FsmGraphService::assignedStateValues(
-    const QString& code,
-    const QSet<QString>& stateNames)
-{
-    QList<QString> states;
-    QSet<QString> seen;
-    int operatorLength = 0;
-    const int assignment = findAssignmentOperator(code, &operatorLength);
-    const QString rhs = assignment >= 0
-        ? code.mid(assignment + operatorLength)
-        : code;
-    for (const QString& token : identifiersInText(rhs)) {
-        if (!stateNames.contains(token) || seen.contains(token))
-            continue;
-        seen.insert(token);
-        states.append(token);
-    }
-    return states;
-}
-
-QString FsmGraphService::transitionConditionForState(
-    const QString& code,
-    const QString& pendingCondition,
-    const QString& stateName)
-{
-    const int question = code.indexOf(QLatin1Char('?'));
-    const int colon = question >= 0 ? code.indexOf(QLatin1Char(':'), question + 1) : -1;
-    if (question < 0 || colon < 0)
-        return pendingCondition;
-
-    QString condition = code.left(question).trimmed();
-    int operatorLength = 0;
-    const int assignment = findAssignmentOperator(condition, &operatorLength);
-    if (assignment >= 0)
-        condition = condition.mid(assignment + operatorLength).trimmed();
-    if (condition.isEmpty())
-        condition = pendingCondition;
-
-    const QString trueBranch = code.mid(question + 1, colon - question - 1);
-    const QString falseBranch = code.mid(colon + 1);
-    if (SvTokenUtils::containsWord(trueBranch, stateName, true)) {
-        return condition;
-    }
-    if (SvTokenUtils::containsWord(falseBranch, stateName, true)) {
-        return condition.isEmpty()
-            ? QStringLiteral("else")
-            : QStringLiteral("else %1").arg(condition);
-    }
-    return pendingCondition;
-}
-
-void FsmGraphService::appendTransition(
-    QList<FsmTransition>& transitions,
-    QSet<QString>& seenTransitions,
-    const QString& currentState,
-    const QString& toState,
-    const QString& assignmentTarget,
-    const QString& condition,
-    const QString& fileName,
-    int line)
-{
-    const QString key = QStringLiteral("%1:%2:%3:%4")
-                            .arg(currentState)
-                            .arg(toState)
-                            .arg(assignmentTarget)
-                            .arg(line);
-    if (seenTransitions.contains(key))
-        return;
-    seenTransitions.insert(key);
-
-    FsmTransition transition;
-    transition.fromState = currentState;
-    transition.toState = toState;
-    transition.assignmentTarget = assignmentTarget;
-    transition.line = line;
-    transition.codeLink = RtlInsightLink::fromFileLine(fileName, transition.line, 1);
-    transition.condition = condition;
-    fillDisplayMetadata(transition);
-    transitions.append(transition);
-}
-
-QString FsmGraphService::stripLineComment(const QString& line)
-{
-    const int commentIndex = line.indexOf(QStringLiteral("//"));
-    if (commentIndex < 0)
-        return line;
-    return line.left(commentIndex);
 }
 
 QList<FsmStateRow> FsmGraphService::stateRows(
@@ -1284,7 +810,9 @@ QList<FsmTransitionRow> FsmGraphService::transitionRows(
         row.codeLink = transition.codeLink;
         row.fromStateCodeLink = codeLinkForRecord(row.fromStateRecord);
         row.toStateCodeLink = codeLinkForRecord(row.toStateRecord);
-        row.assignmentTargetDisplayName = transition.assignmentTarget;
+        row.assignmentTargetDisplayName = transition.unresolvedTargetExpression.isEmpty()
+            ? transition.assignmentTarget
+            : QStringLiteral("%1 = %2").arg(transition.assignmentTarget,transition.unresolvedTargetExpression);
         row.sectionDisplayName = transition.sectionDisplayName;
         row.fromStateDisplayName =
             displayNameForRecord(row.fromStateRecord,

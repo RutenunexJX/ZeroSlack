@@ -50,13 +50,8 @@ StateTransitionTriggerService::triggerForSymbol(
     const FsmSymbolRoleReport role = graphReport
         ? FsmGraphService::roleForSymbol(*graphReport, query.symbolName)
         : fsmService.probeRoleForSymbol(fsmQuery, query.symbolName);
-    if (role.role == FsmSymbolRole::NextState) {
+    if (role.inFsm) {
         report.available = true;
-        return report;
-    }
-    if (role.role == FsmSymbolRole::CurrentState) {
-        report.reasonDisplayName =
-            QStringLiteral("Please select the next-state signal for this FSM");
         return report;
     }
 

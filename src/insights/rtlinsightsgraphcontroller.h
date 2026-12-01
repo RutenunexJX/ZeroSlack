@@ -71,6 +71,7 @@ public:
     bool selectItemAtScenePoint(
         const QPointF& scenePoint);
     bool navigateItem(QGraphicsItem* item);
+    bool navigateSelectedTransitionAt(const QPointF& scenePoint);
     bool navigateSelectedItem();
     RtlInsightSourceLocation selectedSourceLocation() const;
     bool selectSourceLocation(

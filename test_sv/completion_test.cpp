@@ -8091,14 +8091,14 @@ int main(int argc, char** argv) {
                                       QStringLiteral("fsm_pair_top")})
                    .available,
                true);
-    expectBool("StateTransition trigger rejects current_state",
-               !stateTransitionTriggerService
+    expectBool("StateTransition trigger accepts current_state",
+               stateTransitionTriggerService
                     .triggerForSymbol({QStringLiteral("current_state"), path,
                                        QStringLiteral("top")})
                     .available,
                true);
-    expectBool("StateTransition trigger rejects suffixed cs",
-               !stateTransitionTriggerService
+    expectBool("StateTransition trigger accepts suffixed cs",
+               stateTransitionTriggerService
                     .triggerForSymbol({QStringLiteral("phy_pass_thrg_cfg_cs"),
                                        fsmPairPath,
                                        QStringLiteral("fsm_pair_top")})
@@ -8188,7 +8188,7 @@ int main(int argc, char** argv) {
             ->sourceSymbolActionRequestState(
                 SourceSymbolAction::ShowStateTransitionGraph,
                 currentStateContext);
-    expectBool("EditorSemanticContext state transition rejects current_state",
+    expectBool("EditorSemanticContext state transition accepts current_state",
                currentStateMenuState.items.size() == 4
                    && sourceMenuItemEnabled(
                        currentStateMenuState,
@@ -8197,12 +8197,12 @@ int main(int argc, char** argv) {
                    && sourceMenuItemEnabled(
                        currentStateMenuState,
                        SourceSymbolAction::ShowStateTransitionGraph,
-                       false)
+                       true)
                    && sourceMenuItemEnabled(
                        currentStateMenuState,
                        SourceSymbolAction::ShowModuleBlockDiagram,
                        false)
-                   && !currentStateRequest.available,
+                   && currentStateRequest.available,
                true);
     const EditorSemanticContext suffixedCurrentStateContext =
         sourceSymbolContextForName(QStringLiteral("phy_pass_thrg_cfg_cs"),
@@ -8216,7 +8216,7 @@ int main(int argc, char** argv) {
             ->sourceSymbolActionRequestState(
                 SourceSymbolAction::ShowStateTransitionGraph,
                 suffixedCurrentStateContext);
-    expectBool("EditorSemanticContext state transition rejects suffixed cs",
+    expectBool("EditorSemanticContext state transition accepts suffixed cs",
                suffixedCurrentStateMenuState.items.size() == 4
                    && sourceMenuItemEnabled(
                        suffixedCurrentStateMenuState,
@@ -8225,12 +8225,12 @@ int main(int argc, char** argv) {
                    && sourceMenuItemEnabled(
                        suffixedCurrentStateMenuState,
                        SourceSymbolAction::ShowStateTransitionGraph,
-                       false)
+                       true)
                    && sourceMenuItemEnabled(
                        suffixedCurrentStateMenuState,
                        SourceSymbolAction::ShowModuleBlockDiagram,
                        false)
-                   && !suffixedCurrentStateRequest.available,
+                   && suffixedCurrentStateRequest.available,
                true);
     SemanticIndex::getInstance()->updateSymbolRecordsForFile(
         fsmPairPath,

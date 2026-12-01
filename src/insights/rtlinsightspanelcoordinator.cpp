@@ -264,6 +264,11 @@ RtlInsightsPanelCoordinator::RtlInsightsPanelCoordinator(QWidget* parent)
                 viewState->insightsGraphView->mapToScene(viewPoint));
         });
 
+    viewState->insightsGraphView->setClickHandler([this](const QPoint& position) {
+        const auto point = viewState->insightsGraphView->mapToScene(position);
+        return graphController->navigateSelectedTransitionAt(point);
+    });
+
     viewState->insightsGraphPanel = new QWidget(panel);
     viewState->insightsGraphPanel->setObjectName(QStringLiteral("rtlInsightsGraphPanel"));
     auto* graphPanelLayout = new QVBoxLayout(viewState->insightsGraphPanel);

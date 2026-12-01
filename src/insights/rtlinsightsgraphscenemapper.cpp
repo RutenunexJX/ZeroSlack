@@ -674,6 +674,7 @@ public:
                 QColor labelFill = InsightVisualStyle::theme().canvasBackground;
                 labelFill.setAlpha(226);
                 labelBackgroundItem->setBrush(labelFill);
+                labelBackgroundItem->setFlag(QGraphicsItem::ItemStacksBehindParent);
                 labelBackgroundItem->setZValue(-1);
             }
             const QPointF labelCenter = presentation.hasLabelCenter
@@ -738,10 +739,11 @@ public:
 
     QPainterPath shape() const override
     {
-        QPainterPath result = QGraphicsPathItem::shape();
-        if (!labelHitRect.isNull())
-            result.addRoundedRect(labelHitRect, 5.0, 5.0);
-        return result;
+        const auto path = QGraphicsPathItem::shape();
+        if (labelHitRect.isNull()) return path;
+        QPainterPath label;
+        label.addRoundedRect(labelHitRect, 5.0, 5.0);
+        return path.united(label);
     }
 
 protected:
@@ -1411,7 +1413,7 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
         element.primary = edge.fromState;
         element.secondary = edge.toState;
         element.detail = edge.condition;
-        element.badge = edge.label;
+        element.badge = fsmTransitionConditionId(edge.transitionIndex);
         element.codeLink = edge.codeLink;
         applyCurrentSourceContext(element, state);
 
@@ -1435,8 +1437,8 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
             font,
             theme.graph.edge,
             0.0,
-            true,
             false,
+            true,
             theme.textPrimary,
             presentation);
         item->setThemeColorResolvers(
@@ -1450,7 +1452,7 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
         item->selectHandler = select;
         item->hoverHandler = hover;
         item->setLinkedToolTip(
-            wrappedFsmConditionToolTip(edge.label, edge.condition));
+            wrappedFsmConditionToolTip(element.badge, edge.condition));
         item->setData(kGraphFsmNodeIdRole, edge.transitionIndex);
         item->setData(kGraphEdgeFromNodeIdRole, edge.fromNodeId);
         item->setData(kGraphEdgeToNodeIdRole, edge.toNodeId);
@@ -1459,8 +1461,8 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
 
     for (const FsmLayoutNode& node : layout.nodes) {
         const bool initialState = node.initialState;
-        const bool terminalState =
-            outgoingCount.value(node.canonicalNodeId) == 0;
+        const bool terminalState = !node.implicitState
+            && outgoingCount.value(node.canonicalNodeId) == 0;
         const bool deadState = node.deadEndState;
         const bool unreachableState = !initialCanonicalIds.isEmpty()
             && !reachableCanonicalIds.contains(node.canonicalNodeId);

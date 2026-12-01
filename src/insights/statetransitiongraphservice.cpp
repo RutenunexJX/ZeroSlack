@@ -30,8 +30,7 @@ QString stateTransitionNotFoundReasonDisplayName(
 bool graphMatchesTrigger(const FsmGraph& graph, const QString& symbolName)
 {
     return !symbolName.isEmpty()
-        && graph.nextStateSignalRecord.isValid()
-        && graph.nextStateSignalRecord.name == symbolName;
+        && (graph.stateRegisterRecord.name == symbolName || graph.nextStateSignalRecord.name == symbolName);
 }
 }
 
@@ -104,7 +103,7 @@ StateTransitionGraphService::buildStateTransitionGraph(
         report.found = true;
         report.notFoundReason = StateTransitionGraphNotFoundReason::None;
         report.graph = graph;
-        report.selectedSignalDisplayName = graph.nextStateSignalDisplayName;
+        report.selectedSignalDisplayName = report.trigger.symbolName;
         report.moduleDisplayName = graph.moduleDisplayName;
         report.stateCount = graph.stateCount;
         report.transitionCount = graph.transitionCount;

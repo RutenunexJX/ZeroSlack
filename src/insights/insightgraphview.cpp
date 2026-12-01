@@ -1,4 +1,5 @@
 #include "insightgraphview.h"
+#include <QApplication>
 
 #include "insightvisualstyle.h"
 
@@ -87,6 +88,11 @@ void InsightGraphView::setPressHandler(
                        Qt::KeyboardModifiers)> handler)
 {
     pressHandler = std::move(handler);
+}
+
+void InsightGraphView::setClickHandler(std::function<bool(const QPoint&)> handler)
+{
+    clickHandler = std::move(handler);
 }
 
 void InsightGraphView::setDoubleClickHandler(
@@ -210,9 +216,12 @@ void InsightGraphView::wheelEvent(QWheelEvent* event)
 
 void InsightGraphView::mousePressEvent(QMouseEvent* event)
 {
+    pendingClick = false;
+    clickHandled = false;
     if (event) pressPosition = event->pos();
     if (event && pressHandler
         && pressHandler(event->pos(), event->button(), event->modifiers())) {
+        pendingClick = clickHandler && event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier;
         event->accept();
         return;
     }
@@ -226,14 +235,35 @@ void InsightGraphView::mousePressEvent(QMouseEvent* event)
 
 void InsightGraphView::mouseMoveEvent(QMouseEvent* event)
 {
+    if (event && (event->pos()-pressPosition).manhattanLength() >= QApplication::startDragDistance())
+        pendingClick = false;
     if (event && event->buttons().testFlag(Qt::LeftButton)
         && (event->pos() - pressPosition).manhattanLength() > 4 && viewportInteractionHandler)
         viewportInteractionHandler();
     QGraphicsView::mouseMoveEvent(event);
 }
 
+void InsightGraphView::mouseReleaseEvent(QMouseEvent* event)
+{
+    const bool click = pendingClick && event && event->button() == Qt::LeftButton
+        && event->modifiers() == Qt::NoModifier
+        && (event->pos() - pressPosition).manhattanLength() < QApplication::startDragDistance();
+    pendingClick = false;
+    if (click && clickHandler && clickHandler(event->pos())) {
+        clickHandled = true;
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseReleaseEvent(event);
+}
+
 void InsightGraphView::mouseDoubleClickEvent(QMouseEvent* event)
 {
+    if (clickHandled && event && event->button() == Qt::LeftButton) {
+        clickHandled = false;
+        event->accept();
+        return;
+    }
     if (event && event->button() == Qt::LeftButton && doubleClickHandler
         && doubleClickHandler(event->pos())) {
         event->accept();

@@ -364,6 +364,14 @@ bool RtlInsightsGraphController::navigateItem(
     return sceneMapper->navigateItem(item);
 }
 
+bool RtlInsightsGraphController::navigateSelectedTransitionAt(const QPointF& point)
+{
+    auto* item = sceneMapper->itemAtScenePoint(point);
+    return item && item->isSelected()
+        && item->data(kGraphKindRole).toString() == QStringLiteral("transition")
+        && sceneMapper->navigateItem(item);
+}
+
 bool RtlInsightsGraphController::navigateSelectedItem()
 {
     return sceneMapper->navigateSelectedItem();

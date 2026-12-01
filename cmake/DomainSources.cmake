@@ -44,6 +44,7 @@ set(ZEROSLACK_SEMANTIC_SOURCES
     src/analysis/incrementalsemanticanalysisworker.cpp
     src/editor/triviapositionmap.cpp
     src/editor/triviapositionmap.h
+    src/insights/fsmprocedure.cpp
     src/insights/fsmgraphservice.cpp
     src/insights/moduleblockdiagramservice.cpp
     src/insights/statetransitiongraphservice.cpp

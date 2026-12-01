@@ -8147,7 +8147,7 @@ static void runFsmGraphServiceFixture()
         sawPackageTernaryElseTransition = sawPackageTernaryElseTransition
             || (row.fromStateDisplayName == QStringLiteral("IDLE")
                 && row.toStateDisplayName == QStringLiteral("IDLE")
-                && row.conditionDisplayName == QStringLiteral("else go")
+                && row.conditionDisplayName == QStringLiteral("!go")
                 && row.codeLink.line == 9);
     }
     expectBool("fsm graph package enum ternary else evidence",
@@ -8228,9 +8228,8 @@ static void runFsmGraphServiceFixture()
                true);
     const QString fsmGraphText =
         fsmPanel.graphTextItemsForTest().join(QLatin1Char('\n'));
-    expectBool("fsm graph panel shows condition ids only",
-               fsmGraphText.contains(QStringLiteral("C0"))
-                   && !fsmGraphText.contains(QStringLiteral("start")),
+    expectBool("fsm graph panel shows short transition conditions",
+               fsmGraphText.contains(QStringLiteral("start")),
                true);
     expectBool("fsm graph transition table maps ids to conditions",
                fsmPanel.graphTableRowsForTest().join(QLatin1Char('\n'))
@@ -8363,11 +8362,11 @@ static void runFsmGraphServiceFixture()
     oddCurrentQuery.moduleName = QStringLiteral("odd_fsm_top");
     const StateTransitionGraphReport oddCurrentReport =
         stateTransitionService.buildStateTransitionGraph(oddCurrentQuery);
-    expectBool("state transition graph structural current role rejected",
-               !oddCurrentReport.found
-                   && !oddCurrentReport.trigger.available
-                   && oddCurrentReport.notFoundReason
-                       == StateTransitionGraphNotFoundReason::TriggerRejected,
+    expectBool("current register and next signal resolve to the same FSM (oddCurrentReport)",
+               oddCurrentReport.found && oddCurrentReport.trigger.available
+                   && oddCurrentReport.graph.stateRegisterStableKey == oddNextReport.graph.stateRegisterStableKey
+                   && oddCurrentReport.stateCount == oddNextReport.stateCount
+                   && oddCurrentReport.transitionCount == oddNextReport.transitionCount,
                true);
 
     StateTransitionGraphQuery oddFalseNameQuery;
@@ -8415,11 +8414,11 @@ static void runFsmGraphServiceFixture()
     const StateTransitionGraphReport stateTransitionCsReport =
         stateTransitionService.buildStateTransitionGraph(
             stateTransitionCsQuery);
-    expectBool("state transition graph rejects cs",
-               !stateTransitionCsReport.found
-                   && !stateTransitionCsReport.trigger.available
-                   && stateTransitionCsReport.notFoundReason
-                       == StateTransitionGraphNotFoundReason::TriggerRejected,
+    expectBool("current register and next signal resolve to the same FSM (stateTransitionCsReport)",
+               stateTransitionCsReport.found && stateTransitionCsReport.trigger.available
+                   && stateTransitionCsReport.graph.stateRegisterStableKey == stateTransitionNsReport.graph.stateRegisterStableKey
+                   && stateTransitionCsReport.stateCount == stateTransitionNsReport.stateCount
+                   && stateTransitionCsReport.transitionCount == stateTransitionNsReport.transitionCount,
                true);
 
     StateTransitionGraphQuery stateTransitionCurrentQuery;
@@ -8429,11 +8428,11 @@ static void runFsmGraphServiceFixture()
     const StateTransitionGraphReport stateTransitionCurrentReport =
         stateTransitionService.buildStateTransitionGraph(
             stateTransitionCurrentQuery);
-    expectBool("state transition graph rejects current_state",
-               !stateTransitionCurrentReport.found
-                   && !stateTransitionCurrentReport.trigger.available
-                   && stateTransitionCurrentReport.notFoundReason
-                       == StateTransitionGraphNotFoundReason::TriggerRejected,
+    expectBool("current register and next signal resolve to the same FSM (stateTransitionCurrentReport)",
+               stateTransitionCurrentReport.found && stateTransitionCurrentReport.trigger.available
+                   && stateTransitionCurrentReport.graph.stateRegisterStableKey == stateTransitionNextReport.graph.stateRegisterStableKey
+                   && stateTransitionCurrentReport.stateCount == stateTransitionNextReport.stateCount
+                   && stateTransitionCurrentReport.transitionCount == stateTransitionNextReport.transitionCount,
                true);
 
     StateTransitionGraphQuery stateTransitionNoMatchQuery;
@@ -8496,9 +8495,8 @@ static void runFsmGraphServiceFixture()
                true);
     const QString stateTransitionCanvasText =
         stateTransitionPanel.graphTextItemsForTest().join(QLatin1Char('\n'));
-    expectBool("state transition panel shows compact condition ids",
-               stateTransitionCanvasText.contains(QStringLiteral("C0"))
-                   && !stateTransitionCanvasText.contains(QStringLiteral("go")),
+    expectBool("state transition panel shows short transition conditions",
+               stateTransitionCanvasText.contains(QStringLiteral("go")),
                true);
     expectBool("state transition panel keeps transition table",
                !stateTransitionPanel.graphTableRowsForTest().isEmpty()
@@ -8511,11 +8509,9 @@ static void runFsmGraphServiceFixture()
         QStringLiteral("dual_fsm_top"),
         QStringLiteral("current_state"));
     expectBool("asynchronous graph report is ready", waitForLiveInsightReports(stateTransitionPanel), true);
-    expectBool("state transition current-state rejection reason visible",
-               stateTransitionPanel.graphNodeItemCountForTest() == 0
-                   && stateTransitionPanel.graphTextItemsForTest()
-                          .join(QLatin1Char('\n'))
-                          .contains(QStringLiteral("Please select the next-state signal")),
+    expectBool("state transition view also opens from the current register",
+               stateTransitionPanel.graphNodeItemCountForTest() > 0
+                   && stateTransitionPanel.graphTextItemsForTest().contains(QStringLiteral("go")),
                true);
 
     FsmGraphQuery complexFsmQuery;
