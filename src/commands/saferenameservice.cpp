@@ -1,62 +1,49 @@
 #include "saferenameservice.h"
 
 #include "definitionservice.h"
+#include "editorfileidentity.h"
 #include "semanticindexsnapshot.h"
 #include "svtokenutils.h"
 
-#include <QDir>
-#include <QFileInfo>
-#include <QSet>
 #include <QStringList>
-#include <QTextBlock>
-#include <QTextDocument>
+#include <QStringView>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
 
-QString normalizedSafeRenameFileName(const QString& fileName)
-{
-    if (fileName.isEmpty())
-        return QString();
-    return QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-}
-
-struct LineInfo {
-    int line = -1;
-    int column = -1;
-    int lineStartPosition = -1;
-    QString lineText;
+struct RenameDocument {
+    QString fileName;
+    QString text;
 };
 
-LineInfo lineInfoAtPosition(const QString& text, int position)
-{
-    LineInfo info;
-    const int bounded = qBound(0, position, text.size());
-    int lineStart = 0;
-    int lineNumber = 1;
-    for (int i = 0; i < bounded; ++i) {
-        if (text.at(i) == QLatin1Char('\n')) {
-            ++lineNumber;
-            lineStart = i + 1;
+struct LineInfo {
+    int line = 1;
+    int column = 0;
+    qsizetype start = 0;
+    qsizetype end = -1;
+    QStringView lineText;
+
+    void advanceTo(const QString& text, int position)
+    {
+        const auto bounded = std::clamp<qsizetype>(position, 0, text.size());
+        while (end < bounded) {
+            if (end >= 0) {
+                start = end + 1;
+                ++line;
+            }
+            end = text.indexOf(QLatin1Char('\n'), start);
+            if (end < 0)
+                end = text.size();
         }
+        column = int(bounded - start);
+        lineText = QStringView(text).sliced(start, end - start);
     }
+};
 
-    int lineEnd = text.indexOf(QLatin1Char('\n'), lineStart);
-    if (lineEnd < 0)
-        lineEnd = text.size();
-
-    info.line = lineNumber;
-    info.column = bounded - lineStart;
-    info.lineStartPosition = lineStart;
-    info.lineText = text.mid(lineStart, lineEnd - lineStart);
-    return info;
-}
-
-bool isIdentifierCodePosition(const QString& text, int position)
+bool isIdentifierCodePosition(const LineInfo& info)
 {
-    const LineInfo info = lineInfoAtPosition(text, position);
     if (info.column < 0 || info.column >= info.lineText.size())
         return false;
 
@@ -87,58 +74,35 @@ bool isIdentifierCodePosition(const QString& text, int position)
     return !inString;
 }
 
-QList<int> identifierOccurrencePositions(const QString& text,
-                                         const QString& symbolName)
-{
-    QList<int> positions;
-    int pos = 0;
-    while ((pos = SvTokenUtils::indexOfWord(
-                text, symbolName, pos, true)) >= 0) {
-        if (isIdentifierCodePosition(text, pos))
-            positions.append(pos);
-        pos += qMax(1, symbolName.size());
-    }
-    return positions;
-}
-
-QHash<QString, QString> availableFileContents(
+QHash<QString, RenameDocument> availableFileContents(
     SemanticIndex* index,
     const SafeRenamePlanQuery& query)
 {
-    QHash<QString, QString> contents;
-    auto insertContent = [&contents](const QString& fileName,
-                                     const QString& text) {
-        const QString normalized = normalizedSafeRenameFileName(fileName);
-        if (normalized.isEmpty())
-            return;
-        contents.insert(normalized, text);
+    const auto snapshot = index ? index->snapshot() : nullptr;
+    const QStringList symbolFiles = snapshot ? snapshot->symbolFiles() : QStringList{};
+    QStringList paths = symbolFiles + query.openFileContents.keys();
+    paths.append(query.fileName);
+    if (snapshot)
+        paths.append(snapshot->fileContentsView().keys());
+    paths.removeDuplicates();
+    const auto identities = EditorFileIdentity::lookupKeys(paths);
+    QHash<QString, RenameDocument> contents;
+    const auto insertContent = [&](const QString& fileName, const QString& text) {
+        const QString key = identities.value(fileName);
+        if (!key.isEmpty())
+            contents.insert(key, {EditorFileIdentity::normalized(fileName), text});
     };
 
-    if (index) {
-        if (const std::shared_ptr<const SemanticIndexSnapshot> snapshot =
-                index->snapshot()) {
-            const QHash<QString, QString> snapshotContents =
-                snapshot->fileContents();
-            for (auto it = snapshotContents.constBegin();
-                 it != snapshotContents.constEnd();
-                 ++it) {
-                insertContent(it.key(), it.value());
-            }
-        }
-
-        QSet<QString> seen;
-        for (const SemanticSymbolRecord& record : index->getSymbolRecords()) {
-            const QString normalized =
-                normalizedSafeRenameFileName(record.location.fileName);
-            if (normalized.isEmpty() || seen.contains(normalized))
+    if (snapshot) {
+        const auto& saved = snapshot->fileContentsView();
+        for (auto it = saved.cbegin(); it != saved.cend(); ++it)
+            insertContent(it.key(), it.value());
+        for (const QString& fileName : symbolFiles) {
+            if (contents.contains(identities.value(fileName)))
                 continue;
-            seen.insert(normalized);
-            if (contents.contains(normalized))
-                continue;
-            const QString content =
-                index->getCachedFileContent(record.location.fileName);
+            const QString content = snapshot->getCachedFileContent(fileName);
             if (!content.isEmpty())
-                contents.insert(normalized, content);
+                insertContent(fileName, content);
         }
     }
 
@@ -155,24 +119,21 @@ QHash<QString, QString> availableFileContents(
 DefinitionQuery definitionQueryForOccurrence(
     SemanticIndex* index,
     const QString& fileName,
-    const QString& content,
+    const LineInfo& info,
     const QString& symbolName,
     int position,
-    const SafeRenamePlanQuery& rootQuery)
+    const QString& moduleName)
 {
-    const LineInfo info = lineInfoAtPosition(content, position);
     DefinitionQuery query;
     query.symbolName = symbolName;
     query.fileName = fileName;
     query.cursorLine = info.line;
     query.cursorColumn = info.column;
     query.linePrefixBeforeCursor =
-        info.lineText.left(qMax(0, info.column));
+        info.lineText.first(info.column).toString();
 
-    const QString rootFile = normalizedSafeRenameFileName(rootQuery.fileName);
-    const QString currentFile = normalizedSafeRenameFileName(fileName);
-    if (!rootQuery.moduleName.isEmpty() && rootFile == currentFile)
-        query.moduleName = rootQuery.moduleName;
+    if (!moduleName.isEmpty())
+        query.moduleName = moduleName;
     else if (index)
         query.moduleName = index->currentModuleAt(fileName, position);
     return query;
@@ -191,13 +152,6 @@ bool definitionMatchesSubject(const DefinitionResult& result,
     if (sameStableKey(result.symbolStableKey, subjectStableKey))
         return true;
     return sameStableKey(result.symbolRecord.stableKey, subjectStableKey);
-}
-
-QString contentForRecord(const QHash<QString, QString>& contents,
-                         const SemanticSymbolRecord& record)
-{
-    return contents.value(
-        normalizedSafeRenameFileName(record.location.fileName));
 }
 
 int lineStartPosition(const QString& text, int oneBasedLine)
@@ -242,66 +196,6 @@ int recordNamePositionInContent(const SemanticSymbolRecord& record,
         return start + pos;
     pos = SvTokenUtils::indexOfWord(line, record.name, 0, true);
     return pos >= 0 ? start + pos : -1;
-}
-
-void appendEdit(QList<SafeRenameTextEdit>* edits,
-                const QString& fileName,
-                int position,
-                const QString& oldName,
-                const QString& newName)
-{
-    if (!edits || position < 0 || oldName.isEmpty())
-        return;
-
-    SafeRenameTextEdit edit;
-    edit.fileName = fileName;
-    edit.startPosition = position;
-    edit.length = oldName.size();
-    edit.oldText = oldName;
-    edit.newText = newName;
-    if (edit.isValid())
-        edits->append(edit);
-}
-
-QList<SafeRenameFileEdits> groupEditsByFile(
-    const QList<SafeRenameTextEdit>& edits)
-{
-    QList<SafeRenameFileEdits> result;
-    QHash<QString, int> indexByFile;
-    QSet<QString> seenRanges;
-
-    for (const SafeRenameTextEdit& edit : edits) {
-        if (!edit.isValid())
-            continue;
-        const QString normalized =
-            normalizedSafeRenameFileName(edit.fileName);
-        const QString dedupeKey =
-            QStringLiteral("%1:%2:%3")
-                .arg(normalized)
-                .arg(edit.startPosition)
-                .arg(edit.length);
-        if (seenRanges.contains(dedupeKey))
-            continue;
-        seenRanges.insert(dedupeKey);
-
-        if (!indexByFile.contains(normalized)) {
-            SafeRenameFileEdits fileEdits;
-            fileEdits.fileName = edit.fileName;
-            indexByFile.insert(normalized, result.size());
-            result.append(fileEdits);
-        }
-        result[indexByFile.value(normalized)].edits.append(edit);
-    }
-
-    for (SafeRenameFileEdits& fileEdits : result) {
-        std::sort(fileEdits.edits.begin(),
-                  fileEdits.edits.end(),
-                  [](const SafeRenameTextEdit& lhs,
-                     const SafeRenameTextEdit& rhs) {
-            return lhs.startPosition < rhs.startPosition;
-        });
-    }
-    return result;
 }
 
 QList<SemanticSymbolRecord> conflictingDefinitionsForName(
@@ -395,13 +289,15 @@ SafeRenamePlan SafeRenameService::createRenamePlan(
 
     SemanticIndex* idx = semanticIndex();
     DefinitionService definitionService(idx);
+    LineInfo subjectLine;
+    subjectLine.advanceTo(query.documentText, query.cursorPosition);
     DefinitionQuery subjectQuery =
         definitionQueryForOccurrence(idx,
                                      query.fileName,
-                                     query.documentText,
+                                     subjectLine,
                                      plan.symbolName,
                                      qMax(0, query.cursorPosition),
-                                     query);
+                                     query.moduleName);
     const DefinitionResult subject = definitionService.resolveDefinition(subjectQuery);
     if (!subject.found || !subject.symbolStableKey.isValid()) {
         plan.status = SafeRenamePlanStatus::DefinitionNotFound;
@@ -420,52 +316,62 @@ SafeRenamePlan SafeRenameService::createRenamePlan(
         return plan;
     }
 
-    const QHash<QString, QString> contents =
-        availableFileContents(idx, query);
+    const auto contents = availableFileContents(idx, query);
+    const QString subjectFile = EditorFileIdentity::lookupKey(plan.subjectRecord.location.fileName);
+    const QString subjectContent = contents.value(subjectFile).text;
     if (!plan.subjectRecord.location.fileName.isEmpty()
-        && contentForRecord(contents, plan.subjectRecord).isEmpty()) {
+        && subjectContent.isEmpty()) {
         plan.status = SafeRenamePlanStatus::MissingFileContent;
         plan.message = statusMessage(plan.status);
         return plan;
     }
 
-    QList<SafeRenameTextEdit> edits;
-    for (auto it = contents.constBegin(); it != contents.constEnd(); ++it) {
-        const QString fileName = it.key();
-        const QString content = it.value();
-        const QList<int> positions =
-            identifierOccurrencePositions(content, plan.symbolName);
-        for (int position : positions) {
-            const DefinitionQuery occurrenceQuery =
-                definitionQueryForOccurrence(idx,
-                                             fileName,
-                                             content,
-                                             plan.symbolName,
-                                             position,
-                                             query);
-            const DefinitionResult result =
-                definitionService.resolveDefinition(occurrenceQuery);
-            if (!definitionMatchesSubject(result, plan.subjectStableKey))
-                continue;
-            appendEdit(&edits, fileName, position, plan.symbolName, plan.newName);
-        }
-    }
-
-    const QString subjectContent = contentForRecord(contents, plan.subjectRecord);
-    const int subjectPosition =
-        recordNamePositionInContent(plan.subjectRecord, subjectContent);
+    const int subjectPosition = recordNamePositionInContent(plan.subjectRecord, subjectContent);
     if (subjectPosition < 0) {
         plan.status = SafeRenamePlanStatus::AmbiguousEditRange;
         plan.message = statusMessage(plan.status);
         return plan;
     }
-    appendEdit(&edits,
-               plan.subjectRecord.location.fileName,
-               subjectPosition,
-               plan.symbolName,
-               plan.newName);
 
-    plan.fileEdits = groupEditsByFile(edits);
+    const QString activeFile = EditorFileIdentity::lookupKey(query.fileName);
+    for (auto it = contents.constBegin(); it != contents.constEnd(); ++it) {
+        const QString& fileName = it->fileName;
+        const QString& content = it->text;
+        const QString moduleName = it.key() == activeFile ? query.moduleName : QString();
+        const int declaration = it.key() == subjectFile ? subjectPosition : -1;
+        SafeRenameFileEdits fileEdits{fileName, {}};
+        const auto makeEdit = [&](int position) {
+            return SafeRenameTextEdit{fileName, position, int(plan.symbolName.size()),
+                                      plan.symbolName, plan.newName};
+        };
+        LineInfo line;
+        for (int position = SvTokenUtils::indexOfWord(content, plan.symbolName, 0, true);
+             position >= 0;
+             position = SvTokenUtils::indexOfWord(content, plan.symbolName, position + plan.symbolName.size(), true)) {
+            // The declaration was independently verified against the selected record.
+            if (position == declaration) {
+                fileEdits.edits.append(makeEdit(position));
+                continue;
+            }
+            line.advanceTo(content, position);
+            if (!isIdentifierCodePosition(line))
+                continue;
+            const DefinitionQuery occurrenceQuery =
+                definitionQueryForOccurrence(idx,
+                                             fileName,
+                                             line,
+                                             plan.symbolName,
+                                             position,
+                                             moduleName);
+            const DefinitionResult result =
+                definitionService.resolveDefinition(occurrenceQuery);
+            if (!definitionMatchesSubject(result, plan.subjectStableKey))
+                continue;
+            fileEdits.edits.append(makeEdit(position));
+        }
+        if (!fileEdits.edits.isEmpty())
+            plan.fileEdits.append(std::move(fileEdits));
+    }
     if (plan.editCount() <= 0) {
         plan.status = SafeRenamePlanStatus::AmbiguousEditRange;
         plan.message = statusMessage(plan.status);

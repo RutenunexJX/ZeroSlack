@@ -256,7 +256,8 @@ void ScopedSearchPanel::refresh()
     if (replaceDiffView)
         replaceDiffView->clear();
     updateReplaceButtons();
-    searchedContext = currentContext();
+    searchedContext = searchService && !queryText().isEmpty()
+        ? currentContext() : ScopedSearchPanelContext{};
     searchedContext.documents =
         documentsForScope(searchedContext);
     currentReplacePreview = ReplacePreviewPlan{};
@@ -304,10 +305,8 @@ ReplacePreviewPlan ScopedSearchPanel::buildReplacePreview()
         currentReplacePreview.failureReason =
             QStringLiteral("Search service is unavailable.");
     } else {
-        const ScopedSearchPanelContext latestContext =
-            currentContext();
-        previewDocuments =
-            documentsForScope(latestContext);
+        if (!currentResponse.results.isEmpty())
+            previewDocuments = documentsForScope(currentContext());
         currentReplacePreview =
             searchService->planReplace(
                 currentResponse.results,

@@ -482,12 +482,13 @@ bool WorkspaceSessionCoordinator::saveBeforeWorkspaceTransition()
 }
 
 bool WorkspaceSessionCoordinator::openWorkspace(
-    const QString& folderPath)
+    const QString& folderPath, bool restoreSavedSession)
 {
     if (!workspaceManager || folderPath.isEmpty())
         return false;
     if (workspaceManager->isWorkspaceOpen())
         saveBeforeWorkspaceTransition();
+    QScopedValueRollback<bool> skipRestore(skipSavedSession, !restoreSavedSession);
     return workspaceManager->openWorkspace(folderPath);
 }
 
@@ -562,7 +563,7 @@ void WorkspaceSessionCoordinator::handleWorkspaceActivated(
             uiBridge.restoreUiState(liveWorkspaceUi.value(key), false);
         return;
     }
-    if (restoreOnActivation)
+    if (restoreOnActivation && !skipSavedSession)
         restoreSession();
     else
         noteSessionAvailability();

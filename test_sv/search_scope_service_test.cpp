@@ -72,6 +72,42 @@ const ScopedSearchResult* resultAt(
     }
     return nullptr;
 }
+
+void checkRankedSymbolSearch(const QString& first, const QString& second)
+{
+    const QString text = QStringLiteral("target target TARGET");
+    SemanticIndex index;
+    index.updateSymbolRecordsForFile(first, {signalRecord(first, text, 0, "target")}, text);
+    index.updateSymbolRecordsForFile(second, {signalRecord(second, text, 7, "target"),
+        signalRecord(second, text, 0, "target"), signalRecord(second, text, 14, "TARGET")}, text);
+    index.setWorkspaceFileAnalysisBands({{second, {"current", "Current", true, 1}}});
+
+    SemanticSymbolSearchQuery query;
+    query.text = "target";
+    query.exactMatch = true;
+    query.caseSensitive = true;
+    const auto all = index.searchSymbols(query);
+    expect("exact search ranks the current file and preserves tied input order",
+           all.size() == 3 && all[0].symbolRecord.location.position == 7
+               && all[1].symbolRecord.location.position == 0
+               && all[0].symbolRecord.analysisBand.label == "current"
+               && all[2].symbolRecord.location.fileName == first);
+    query.maxResults = 1;
+    const auto firstOnly = index.searchSymbols(query);
+    expect("one-result search preserves the first stable tie",
+           all.size() == 3 && firstOnly.size() == 1
+               && firstOnly[0].symbolStableKey == all[0].symbolStableKey);
+    query.maxResults = -1;
+    query.caseSensitive = false;
+    query.fileName = second;
+    expect("file-scoped case-insensitive exact search retains case variants",
+           index.searchSymbols(query).size() == 3);
+    query.text.clear();
+    query.caseSensitive = true;
+    expect("empty exact search lists the selected file", index.searchSymbols(query).size() == 3);
+    query.maxResults = 0;
+    expect("zero-result search returns an empty page", index.searchSymbols(query).isEmpty());
+}
 }
 
 int main(int argc, char** argv)
@@ -87,6 +123,7 @@ int main(int argc, char** argv)
         workspace.filePath(QStringLiteral("first.sv"));
     const QString secondFile =
         workspace.filePath(QStringLiteral("second.sv"));
+    checkRankedSymbolSearch(firstFile, secondFile);
     const QString firstText =
         QStringLiteral(
             "module first;\n"

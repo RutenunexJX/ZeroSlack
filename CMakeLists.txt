@@ -882,7 +882,8 @@ endif()
 if(WIN32)
     set_property(SOURCE resources/windows/zeroslack.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/windows/zeroslack.ico")
-    target_sources(demo PRIVATE resources/windows/zeroslack.rc)
+    target_sources(demo PRIVATE resources/windows/zeroslack.rc src/integrations/deskgrid/deskgridsession.cpp)
+    target_link_libraries(demo PRIVATE Qt6::Network)
     set_target_properties(demo PROPERTIES WIN32_EXECUTABLE ON)
 endif()
 

@@ -211,6 +211,27 @@ int main(int argc, char* argv[])
         firstText);
     SearchService searchService(&semanticIndex);
 
+    {
+        ScopedSearchPanel search(&searchService);
+        search.setScope(ScopedSearchScope::Workspace);
+        int captures = 0;
+        search.setContextProvider([&](ScopedSearchScope) {
+            ++captures;
+            return context;
+        });
+        search.refresh();
+        const auto emptyPreview = search.buildReplacePreview();
+        check(captures == 0 && search.response().status == ScopedSearchStatus::EmptyQuery
+                  && emptyPreview.status == ReplacePreviewStatus::NoSelectedMatches,
+              "empty search and preview avoid capturing workspace documents");
+        search.setQueryText(QStringLiteral("absent_from_all_fixtures"));
+        const int previous = captures;
+        search.refresh();
+        search.buildReplacePreview();
+        check(captures == previous + 1 && search.response().ready() && search.response().results.isEmpty(),
+              "a search with no matches captures the workspace only for the search");
+    }
+
     ScopedSearchPanel panel(&searchService);
     panel.setSearchContext(context);
     panel.setQueryText(QStringLiteral("target"));

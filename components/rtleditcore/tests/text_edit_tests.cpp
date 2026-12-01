@@ -140,11 +140,30 @@ bool applyTextEditsToStringAppliesOrderedEdits() {
     return true;
 }
 
+bool mixedLengthEditsPreserveBoundaryInsertOrder() {
+    const std::string text = "abcd\nef";
+    const std::vector<WorkspaceTextEdit> edits = {
+        edit({1, 2}, {1, 2}, "", "!"),
+        edit({0, 3}, {1, 1}, "d\ne", ""),
+        edit({0, 1}, {0, 3}, "bc", "XYZ"),
+        edit({0, 1}, {0, 1}, "", "2"),
+        edit({0, 1}, {0, 1}, "", "1"),
+    };
+    const auto result = rtledit::applyTextEditsToString(text, edits);
+    require(result && *result == "a12XYZf!", "boundary inserts must follow application order");
+    auto overlapping = edits;
+    overlapping.push_back(edit({0, 0}, {0, 2}, "ab", "X"));
+    require(!rtledit::applyTextEditsToString(text, overlapping),
+            "overlap must reject a batch with length-changing edits");
+    return true;
+}
+
 }  // namespace
 
 int main() {
     const std::vector<std::pair<std::string, std::function<bool()>>> tests = {
         {"positionAndRangeOffsets", positionAndRangeOffsets},
+        {"mixedLengthEditsPreserveBoundaryInsertOrder", mixedLengthEditsPreserveBoundaryInsertOrder},
         {"overlapDetectionAllowsSamePointInserts", overlapDetectionAllowsSamePointInserts},
         {"applicationOrderMergesSamePointInserts", applicationOrderMergesSamePointInserts},
         {"applyTextEditsToStringAppliesOrderedEdits", applyTextEditsToStringAppliesOrderedEdits},

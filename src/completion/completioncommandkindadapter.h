@@ -77,6 +77,14 @@ inline bool metadataMatchesCompletionCommandKind(
 
 } // namespace completion_command_kind_adapter
 
+inline bool completionIsValueRecord(const SemanticSymbolRecord& record)
+{
+    using Kind = SymbolTaxonomy::DeclarationKind;
+    return record.declarationKind == Kind::Signal || record.declarationKind == Kind::Port
+        || record.declarationKind == Kind::StructVariable
+        || record.collectorKind == SymbolTaxonomy::CollectorKind::EnumVariable;
+}
+
 inline bool completionCommandKindRequiresModuleContext(
     CompletionCommandKind kind)
 {

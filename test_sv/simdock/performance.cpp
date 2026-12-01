@@ -23,7 +23,6 @@
 #include <QTextDocument>
 #include <QVBoxLayout>
 #include <QToolButton>
-#include <QMenu>
 #include <QtTest>
 #include <algorithm>
 
@@ -104,12 +103,15 @@ int main(int argc, char** argv)
         {"paints", events.paints}, {"layouts", events.layouts}, {"iterations", 12}});
     events.reset();
     timings.clear();
-    auto* menu=target->menu();if(!menu)return 8;
+    const QString selectedTop = panel->controller()->target().top;
+    if (selectedTop.isEmpty()) return 8;
     for (int i = 0; i < 12; ++i) {
+        target->clearFocus();
         timer.restart();
         target->setFocus();
         app.processEvents();
-        if(target->menu()!=menu)return 9;
+        if (!target->hasFocus() || target->property("simulationTarget").toString() != selectedTop
+            || target->property("simulationAction").toString() != QStringLiteral("Run")) return 9;
         timings << timer.nsecsElapsed() / 1e6;
     }
     std::sort(timings.begin(), timings.end());

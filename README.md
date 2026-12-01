@@ -1,6 +1,8 @@
 # ZeroSlack
 
-Current version: `v0.35.6`
+Current version: `v0.35.24`
+
+Release 0.35.24 speeds up workspace search, template candidates, signal feedback and editor navigation. DeskGrid can open an isolated ZeroSlack workspace at a source location. Wave blocks use the bundled Tickx editor. Existing projects keep their HDL, templates and reference files when upgrading from the embedded xIPs browser and asset adapter.
 
 Release 0.35.6 adds cross-file block movement, independent copies and cut/paste, named appearance presets, gutter placement, and editable Wave blocks using the accepted Tickx 0.15.10 component. User templates can be managed without recompilation; built-in code templates are cleared. The left add menu restores Files and Design. Functional acceptance is retained with separate release build and package evidence. Suite SDK/Runtime remains 1.0.2, native xIPs 2.16.2 and the independent asset adapter 2.14.2.
 

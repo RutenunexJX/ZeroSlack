@@ -91,6 +91,7 @@ public:
     QList<PdfDocumentPage*> pdfDocuments() const;
     bool hasCurrentDocument() const;
     bool openFileInTab(const QString& fileName);
+    bool openSourceFileInTab(const QString& fileName, QString& error);
     bool addSemanticReference(const QVariantMap& source, const QString& uri, const QString& caption, QString* error);
     bool saveCurrentTab();
     bool saveAsCurrentTab();
@@ -428,9 +429,10 @@ private:
         MyCodeEditor* editor,
         SharedDocument* document,
         const SharedDocumentViewState& state);
+    bool openFileInTabImpl(const QString& fileName, QString* sourceError);
     SharedDocument* acquireFileDocument(
         const QString& fileName,
-        bool* loaded = nullptr);
+        bool* loaded = nullptr, QString* error = nullptr);
     bool saveEditor(
         MyCodeEditor* editor,
         bool forceSaveAs,

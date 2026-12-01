@@ -29,6 +29,12 @@ bool plainDecoration(const QTextCharFormat& format)
 }
 
 struct ColoredRun { QGlyphRun glyphs; QColor color; };
+struct PaintSelection {
+    int start, end;
+    const QTextCharFormat* format;
+    QTextBlock fullWidthBlock;
+    bool plainSemantic;
+};
 struct Row {
     QTextBlock block;
     QPointF origin;
@@ -49,14 +55,21 @@ bool EditorTextPaint::paint(MyCodeEditor* editor, QPaintEvent* event,
         || editor->document()->defaultTextOption().flags() != QTextOption::Flags{})
         return false;
 
-    bool hasSemantic = false;
+    const auto plainSemantic = [](const QTextCharFormat& format) {
+        return format.intProperty(semanticProperty) == semanticMarker && plainDecoration(format);
+    };
+    if (std::none_of(context.selections.cbegin(), context.selections.cend(),
+            [&](const auto& selection) { return plainSemantic(selection.format); }))
+        return false;
+
+    QList<PaintSelection> selections;
+    selections.reserve(context.selections.size());
     for (const auto& selection : context.selections) {
-        const auto& format = selection.format;
-        if (format.intProperty(semanticProperty) == semanticMarker && plainDecoration(format)) {
-            hasSemantic = true;
-        }
+        const int start = selection.cursor.selectionStart(), end = selection.cursor.selectionEnd();
+        const auto fullWidthBlock = start == end && selection.format.boolProperty(QTextFormat::FullWidthSelection)
+            ? selection.cursor.block() : QTextBlock{};
+        selections.append({start, end, &selection.format, fullWidthBlock, plainSemantic(selection.format)});
     }
-    if (!hasSemantic) return false;
 
     // Keep Qt's own shaped glyphs (including fallback fonts and exact positions).
     // Pure semantic colors do not need the per-selection path clipping used by
@@ -76,47 +89,45 @@ bool EditorTextPaint::paint(MyCodeEditor* editor, QPaintEvent* event,
                 || text.contains(QChar::ObjectReplacementCharacter)) return false;
 
             Row row{block, offset + layout->position(), bounds, {}, {}, false};
+            const int blockStart = block.position(), blockLength = block.length();
             QList<QColor> colors(text.size(), defaultColor);
             auto applyColor = [&](int start, int length, const QTextCharFormat& format) {
-                if (format.foreground().style() == Qt::NoBrush) return;
-                const int end = qBound(0, start + length, int(colors.size()));
-                for (int i = qMax(0, start); i < end; ++i) colors[i] = format.foreground().color();
+                const auto brush = format.foreground();
+                const int first = qMax(0, start), end = qMin(start + length, int(colors.size()));
+                if (brush.style() != Qt::NoBrush && first < end)
+                    std::fill(colors.begin() + first, colors.begin() + end, brush.color());
             };
             for (auto fragment = block.begin(); !fragment.atEnd(); ++fragment) {
                 const auto value = fragment.fragment();
-                if (!plainDecoration(value.charFormat())) row.native = true;
-                applyColor(value.position() - block.position(), value.length(), value.charFormat());
+                const auto format = value.charFormat();
+                if (!plainDecoration(format)) { row.native = true; break; }
+                applyColor(value.position() - blockStart, value.length(), format);
             }
             for (const auto& format : layout->formats()) {
-                if (!plainDecoration(format.format)) row.native = true;
+                if (row.native || !plainDecoration(format.format)) { row.native = true; break; }
                 applyColor(format.start, format.length, format.format);
             }
 
             QList<QPair<int, int>> coloredRanges;
-            for (const auto& selection : context.selections) {
-                const int relativeStart = selection.cursor.selectionStart() - block.position();
-                const int relativeEnd = selection.cursor.selectionEnd() - block.position();
-                if (selection.cursor.hasSelection() && relativeStart < block.length() && relativeEnd > 0) {
-                    row.selections.append({relativeStart, relativeEnd - relativeStart, selection.format});
-                } else if (!selection.cursor.hasSelection() && selection.cursor.block() == block
-                           && selection.format.boolProperty(QTextFormat::FullWidthSelection)) {
-                    row.selections.append({0, block.length(), selection.format});
+            for (const auto& selection : std::as_const(selections)) {
+                if (selection.fullWidthBlock == block) {
+                    row.selections.append({0, blockLength, *selection.format});
+                    row.native = true;
+                    continue;
                 }
+                const int relativeStart = selection.start - blockStart;
+                const int relativeEnd = selection.end - blockStart;
+                if (selection.start == selection.end || relativeStart >= blockLength || relativeEnd <= 0)
+                    continue;
+                row.selections.append({relativeStart, relativeEnd - relativeStart, *selection.format});
+                if (row.native) continue;
                 const int start = qMax(0, relativeStart);
                 const int end = qMin(int(text.size()), relativeEnd);
-                if (!selection.cursor.hasSelection() && selection.cursor.block() == block
-                    && selection.format.boolProperty(QTextFormat::FullWidthSelection)) {
-                    // Qt clips a full-width highlight and its glyph overhangs
-                    // together. Keep that exact path for the current line.
-                    row.native = true;
-                } else if (relativeStart < block.length() && relativeEnd > 0 && selection.cursor.hasSelection()) {
-                    if (selection.format.intProperty(semanticProperty) != semanticMarker
-                        || !plainDecoration(selection.format)) row.native = true;
-                    for (const auto& range : coloredRanges)
-                        if (start < range.second && end > range.first) row.native = true;
-                    coloredRanges.append({start, end});
-                    applyColor(start, end - start, selection.format);
-                }
+                if (!selection.plainSemantic) { row.native = true; continue; }
+                for (const auto& range : coloredRanges)
+                    if (start < range.second && end > range.first) row.native = true;
+                coloredRanges.append({start, end});
+                if (!row.native) applyColor(start, end - start, *selection.format);
             }
             for (int start = 0; !row.native && start < colors.size();) {
                 int end = start + 1;

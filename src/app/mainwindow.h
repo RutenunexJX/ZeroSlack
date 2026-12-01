@@ -111,6 +111,7 @@ public:
     bool revealSuiteSource(const QString& filePath,
                            int lineNumber = 1,
                            int columnNumber = 1);
+    QString openDeskGridTarget(const QString& workspace, const QString& file, int line, int column);
     bool openSimDockTarget(const QString& workspace, const QString& projectId, QString* error);
     simdock::Workbench* simulationWorkbench() const;
     simdock::SimulationRunCoordinator* simulationRunCoordinator() const { return simulationRunner.get(); }
@@ -119,6 +120,7 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 signals:
+    void closeFinished(bool accepted);
     void semanticUiRefreshTelemetry(
         const SemanticAnalysisTelemetry& telemetry);
 

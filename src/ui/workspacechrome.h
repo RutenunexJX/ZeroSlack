@@ -174,6 +174,7 @@ protected:
         if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             if (mouse->button() != Qt::LeftButton || !window->windowHandle()) return false;
+            if (window->windowHandle()->parent()) return false;
             const QPoint at = window->mapFromGlobal(mouse->globalPosition().toPoint());
             Qt::Edges edges;
             if (!window->isMaximized()) {
@@ -210,7 +211,7 @@ private:
     void updateTitleGeometry() {
         title->setGeometry(4, 4, window->width() - 8, title->height());
         int right=title->width();
-        for (auto it=windowButtons.crbegin();it!=windowButtons.crend();++it) if(auto* button=*it) {
+        for (auto it=windowButtons.crbegin();it!=windowButtons.crend();++it) if(auto* button=*it; button && !button->isHidden()) {
             right-=button->width();
             button->setGeometry(right,(title->height()-button->height())/2,button->width(),button->height());
         }

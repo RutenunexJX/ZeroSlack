@@ -4689,6 +4689,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         return;
     }
     QScopedValueRollback<bool> closing(closeInProgress, true);
+    const auto notifyClosed = qScopeGuard([this, event] { emit closeFinished(event->isAccepted()); });
     if (settingsDialog && !settingsDialog->prepareForHostClose()) {
         event->ignore();
         return;

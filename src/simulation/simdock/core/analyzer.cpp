@@ -4,6 +4,7 @@
 #include <tree_sitter/api.h>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 extern "C" const TSLanguage* tree_sitter_systemverilog();
 
@@ -13,26 +14,27 @@ bool kind(TSNode n, const char* type) { return !ts_node_is_null(n) && std::strcm
 QString text(TSNode n, const QByteArray& source)
 {
     if (ts_node_is_null(n)) return {};
-    return QString::fromUtf8(source.mid(ts_node_start_byte(n), ts_node_end_byte(n) - ts_node_start_byte(n))).trimmed();
+    const auto start = ts_node_start_byte(n);
+    return QString::fromUtf8(source.constData() + start, ts_node_end_byte(n) - start).trimmed();
 }
 QList<TSNode> children(TSNode n)
 {
     QList<TSNode> out;
     if (ts_node_is_null(n)) return out;
-    for (uint32_t i = 0; i < ts_node_named_child_count(n); ++i) out << ts_node_named_child(n, i);
+    TSTreeCursor cursor = ts_tree_cursor_new(n);
+    if (ts_tree_cursor_goto_first_child(&cursor)) {
+        do {
+            const auto current = ts_tree_cursor_current_node(&cursor);
+            if (ts_node_is_named(current)) out.append(current);
+        } while (ts_tree_cursor_goto_next_sibling(&cursor));
+    }
+    ts_tree_cursor_delete(&cursor);
     return out;
 }
 TSNode child(TSNode n, const char* type)
 {
     for (auto c : children(n)) if (kind(c, type)) return c;
     return {};
-}
-QList<TSNode> descendants(TSNode n, const char* type)
-{
-    QList<TSNode> result;
-    if (kind(n, type)) { result << n; return result; }
-    for (auto c : children(n)) result += descendants(c, type);
-    return result;
 }
 QString withoutComments(QString s)
 {
@@ -57,10 +59,26 @@ bool hasScopeResolution(TSNode node)
     }
     return false;
 }
-// Adapted from ZeroSlack's SemanticDependencyGraph AST fact extraction.
-void dependencyFacts(TSNode node, const QByteArray& source, SourceFile& file)
+struct SourceNodes {
+    QList<TSNode> modules;
+    QList<TSNode> includes;
+};
+
+// Collect dependencies and source-order declarations during the same tree walk.
+void dependencyFacts(TSTreeCursor& cursor, const QByteArray& source, SourceFile& file,
+                     SourceNodes& nodes, bool insideModule = false, bool insideInclude = false)
 {
-    if (kind(node, "module_declaration") || kind(node, "interface_declaration") || kind(node, "program_declaration")) {
+    const TSNode node = ts_tree_cursor_current_node(&cursor);
+    const bool isModule = kind(node, "module_declaration");
+    if (!insideModule && isModule) {
+        nodes.modules.append(node);
+        insideModule = true;
+    }
+    if (!insideInclude && kind(node, "include_compiler_directive")) {
+        nodes.includes.append(node);
+        insideInclude = true;
+    }
+    if (isModule || kind(node, "interface_declaration") || kind(node, "program_declaration")) {
         auto name = ts_node_child_by_field_name(node, "name", 4);
         if (ts_node_is_null(name)) {
             for (auto c : children(node)) {
@@ -85,7 +103,13 @@ void dependencyFacts(TSNode node, const QByteArray& source, SourceFile& file)
         const auto id = firstIdentifier(node, source);
         if (!id.isEmpty()) file.referencedPackages << id;
     }
-    for (auto c : children(node)) dependencyFacts(c, source, file);
+    if (ts_tree_cursor_goto_first_child(&cursor)) {
+        do {
+            if (ts_node_is_named(ts_tree_cursor_current_node(&cursor)))
+                dependencyFacts(cursor, source, file, nodes, insideModule, insideInclude);
+        } while (ts_tree_cursor_goto_next_sibling(&cursor));
+        ts_tree_cursor_goto_parent(&cursor);
+    }
 }
 Module moduleFrom(TSNode node, const QByteArray& source, const QString& file, const QStringList& imports)
 {
@@ -112,20 +136,26 @@ SourceFile analyzeSource(const QByteArray& source, const QString& path)
     TSTree* tree = ts_parser_parse_string(parser, nullptr, source.constData(), uint32_t(source.size()));
     const TSNode root = ts_tree_root_node(tree);
     out.syntaxError = ts_node_has_error(root);
-    dependencyFacts(root, source, out);
+    auto cursor = ts_tree_cursor_new(root);
+    SourceNodes nodes;
+    dependencyFacts(cursor, source, out, nodes);
+    ts_tree_cursor_delete(&cursor);
     out.declaredUnits.removeDuplicates();
     out.instantiatedUnits.removeDuplicates();
     out.declaredPackages.removeDuplicates();
     out.referencedPackages.removeDuplicates();
-    for (auto module : descendants(root, "module_declaration")) {
-        QStringList imports;
-        for (auto c : children(root)) {
-            if (ts_node_start_byte(c) >= ts_node_start_byte(module)) break;
+    const auto topLevel = children(root);
+    qsizetype nextChild = 0;
+    QStringList imports;
+    for (auto module : std::as_const(nodes.modules)) {
+        while (nextChild < topLevel.size()
+               && ts_node_start_byte(topLevel.at(nextChild)) < ts_node_start_byte(module)) {
+            const auto c = topLevel.at(nextChild++);
             if (kind(c, "package_import_declaration")) imports << withoutComments(text(c, source));
         }
         out.modules << moduleFrom(module, source, path, imports);
     }
-    for (auto include : descendants(root, "include_compiler_directive")) {
+    for (auto include : std::as_const(nodes.includes)) {
         const auto match = QRegularExpression(QStringLiteral("\"([^\"]+)\"")).match(text(include, source));
         if (match.hasMatch()) out.includes << match.captured(1);
         else out.dynamicInclude = true;

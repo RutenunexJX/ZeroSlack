@@ -1,4 +1,5 @@
 #include "slangsymbolcollectorhelpers.h"
+#include "semanticanalysisinput.h"
 #include "semanticstableidentity.h"
 
 #include <slang/ast/Scope.h>
@@ -57,9 +58,15 @@ struct SourcePositionMap {
 };
 
 struct SourcePositionCache {
+    struct Entry {
+        slang::SourceLocation location;
+        QTextDocumentSourcePosition position;
+    };
     const slang::SourceManager* sourceManager = nullptr;
     QHash<uint32_t, SourcePositionMap> maps;
     QHash<uint32_t, QString> physicalFileNames;
+    QHash<QString, QString> normalizedFileNames;
+    QVector<Entry> positions;
 };
 
 SourcePositionCache*& sourcePositionCacheSlot()
@@ -171,6 +178,19 @@ void resetQTextDocumentSourcePositionCache(
     cache.sourceManager = sourceManager;
     cache.maps.clear();
     cache.physicalFileNames.clear();
+    cache.normalizedFileNames.clear();
+    cache.positions.clear();
+}
+
+QString normalizedSourceFileName(const QString& fileName)
+{
+    auto* cache = sourcePositionCacheSlot();
+    if (!cache || !QDir::isAbsolutePath(fileName))
+        return SemanticInputCapture::pathKey(fileName);
+    auto found = cache->normalizedFileNames.constFind(fileName);
+    if (found == cache->normalizedFileNames.cend())
+        found = cache->normalizedFileNames.insert(fileName, SemanticInputCapture::pathKey(fileName));
+    return found.value();
 }
 
 QString sourceIdentityFileName(
@@ -234,10 +254,18 @@ QTextDocumentSourcePosition qTextDocumentSourcePosition(
     SourcePositionCache& cache = sourcePositionCache();
     if (cache.sourceManager != sourceManager)
         resetQTextDocumentSourcePositionCache(sourceManager);
+    // Elaborated instances revisit the same tokens. Bound memory independently
+    // of file size and compare the full expanded location on every hit.
+    constexpr size_t slotCount = 2048;
+    if (cache.positions.isEmpty())
+        cache.positions.resize(slotCount);
+    const uint32_t bufferId = fileLocation.buffer().getId();
+    auto& entry = cache.positions[(size_t(bufferId) * 31 + fileLocation.offset()) % slotCount];
+    if (entry.location == fileLocation)
+        return entry.position;
     const std::string_view source =
         sourceManager->getSourceText(fileLocation.buffer());
     const size_t byteOffset = std::min(fileLocation.offset(), source.size());
-    const uint32_t bufferId = fileLocation.buffer().getId();
     auto map = cache.maps.find(bufferId);
     if (map == cache.maps.end()) {
         map = cache.maps.insert(
@@ -249,6 +277,7 @@ QTextDocumentSourcePosition qTextDocumentSourcePosition(
     const size_t line = sourceManager->getLineNumber(fileLocation);
     result.line = line == 0 ? 1 : static_cast<int>(line);
     result.column = result.position - map->lineStartAt(byteOffset) + 1;
+    entry = {fileLocation, result};
     return result;
 }
 

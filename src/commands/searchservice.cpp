@@ -28,7 +28,9 @@ struct SearchCharRange {
 struct SearchDocumentView {
     const SearchDocumentSnapshot* snapshot = nullptr;
     QString fileIdentity;
-    QVector<int> lineStarts;
+    const QVector<int>& lineStarts() const;
+private:
+    mutable QVector<int> starts;
 };
 
 QString symbolDisplayNameForRecord(const SemanticSymbolRecord& record)
@@ -77,9 +79,11 @@ QString normalizedFileIdentity(const QString& fileName)
     return identity;
 }
 
-QVector<int> lineStartsForText(const QString& text)
+const QVector<int>& SearchDocumentView::lineStarts() const
 {
-    QVector<int> starts;
+    if (!starts.isEmpty())
+        return starts;
+    const QString& text = snapshot->text;
     starts.reserve(
         qMax(1,
              static_cast<int>(
@@ -115,26 +119,28 @@ QPair<int, int> lineColumnAt(const SearchDocumentView& view,
         static_cast<int>(view.snapshot->text.size());
     const int bounded =
         qBound(0, charOffset, textSize);
-    const int lineIndex = lineIndexAt(view.lineStarts, bounded);
+    const auto& lineStarts = view.lineStarts();
+    const int lineIndex = lineIndexAt(lineStarts, bounded);
     return qMakePair(
         lineIndex + 1,
-        bounded - view.lineStarts.value(lineIndex) + 1);
+        bounded - lineStarts.value(lineIndex) + 1);
 }
 
 int positionForLineColumn(const SearchDocumentView& view,
                           int oneBasedLine,
                           int oneBasedColumn)
 {
+    const auto& lineStarts = view.lineStarts();
     if (oneBasedLine <= 0
-        || oneBasedLine > view.lineStarts.size()
+        || oneBasedLine > lineStarts.size()
         || oneBasedColumn <= 0) {
         return -1;
     }
     const int lineIndex = oneBasedLine - 1;
-    const int lineStart = view.lineStarts.at(lineIndex);
+    const int lineStart = lineStarts.at(lineIndex);
     const int lineEnd =
-        lineIndex + 1 < view.lineStarts.size()
-        ? view.lineStarts.at(lineIndex + 1)
+        lineIndex + 1 < lineStarts.size()
+        ? lineStarts.at(lineIndex + 1)
         : static_cast<int>(view.snapshot->text.size());
     return qBound(lineStart,
                   lineStart + oneBasedColumn - 1,
@@ -149,8 +155,9 @@ rtledit::SourcePosition transactionPositionAt(
         static_cast<int>(view.snapshot->text.size());
     const int bounded =
         qBound(0, charOffset, textSize);
-    const int lineIndex = lineIndexAt(view.lineStarts, bounded);
-    const int lineStart = view.lineStarts.value(lineIndex);
+    const auto& lineStarts = view.lineStarts();
+    const int lineIndex = lineIndexAt(lineStarts, bounded);
+    const int lineStart = lineStarts.value(lineIndex);
     const int utf8Column =
         view.snapshot->text.mid(lineStart, bounded - lineStart)
             .toUtf8()
@@ -272,15 +279,16 @@ SearchContextSnippet contextSnippet(
     }
 
     const int contextLines = qBound(0, requestedContextLines, 20);
-    const int matchLine = lineIndexAt(view.lineStarts, matchStart);
+    const auto& lineStarts = view.lineStarts();
+    const int matchLine = lineIndexAt(lineStarts, matchStart);
     const int firstLine = qMax(0, matchLine - contextLines);
     const int lastLine =
-        qMin(static_cast<int>(view.lineStarts.size()) - 1,
+        qMin(static_cast<int>(lineStarts.size()) - 1,
              matchLine + contextLines);
-    const int contextStart = view.lineStarts.value(firstLine);
+    const int contextStart = lineStarts.value(firstLine);
     const int contextEnd =
-        lastLine + 1 < view.lineStarts.size()
-        ? view.lineStarts.at(lastLine + 1)
+        lastLine + 1 < lineStarts.size()
+        ? lineStarts.at(lastLine + 1)
         : static_cast<int>(view.snapshot->text.size());
 
     snippet.text =
@@ -370,7 +378,6 @@ void buildDocumentViews(
         SearchDocumentView view;
         view.snapshot = &document;
         view.fileIdentity = identity;
-        view.lineStarts = lineStartsForText(document.text);
         viewIndexByIdentity->insert(identity, views->size());
         views->append(std::move(view));
     }

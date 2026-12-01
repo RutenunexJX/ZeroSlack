@@ -73,7 +73,7 @@ public:
     void scheduleSessionSave();
     void noteSessionAvailability();
     bool saveBeforeWorkspaceTransition();
-    bool openWorkspace(const QString& folderPath);
+    bool openWorkspace(const QString& folderPath, bool restoreSavedSession = true);
     bool openWorkspaceFromUserSelection(const QString& folderPath);
     bool switchWorkspace(int index);
     bool closeWorkspace(int index);
@@ -117,6 +117,7 @@ private:
     QString activationGuardWorkspaceRoot;
     std::uint64_t activationGuardGeneration = 0;
     bool restoreOnActivation = true;
+    bool skipSavedSession = false;
     bool restoringSession = false;
     bool rememberPanelState = true;
 

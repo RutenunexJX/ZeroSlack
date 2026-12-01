@@ -25,7 +25,8 @@ public:
     ~WindowSnapChrome() override { qApp->removeNativeEventFilter(this); }
     bool eventFilter(QObject*, QEvent* event) override {
 #ifdef Q_OS_WIN
-        if (event->type() == QEvent::Show && QGuiApplication::platformName() == QStringLiteral("windows")) {
+        if (event->type() == QEvent::Show && QGuiApplication::platformName() == QStringLiteral("windows")
+            && !(host->windowHandle() && host->windowHandle()->parent())) {
             const HWND handle = reinterpret_cast<HWND>(host->internalWinId());
             const LONG_PTR style = GetWindowLongPtr(handle, GWL_STYLE);
             const LONG_PTR required = WS_OVERLAPPEDWINDOW;
@@ -44,7 +45,8 @@ public:
 #ifdef Q_OS_WIN
         if (!message) return false;
         auto* msg = static_cast<MSG*>(message);
-        if (!host->internalWinId() || !maximizeButton || msg->hwnd != reinterpret_cast<HWND>(host->internalWinId())) return false;
+        if (!host->internalWinId() || !maximizeButton || msg->hwnd != reinterpret_cast<HWND>(host->internalWinId())
+            || (host->windowHandle() && host->windowHandle()->parent())) return false;
         if (msg->message == WM_NCMOUSEMOVE) {
             const bool hovered = msg->wParam == HTMAXBUTTON;
             setMaximizeHovered(hovered);

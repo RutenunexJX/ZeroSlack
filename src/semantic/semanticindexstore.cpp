@@ -138,6 +138,8 @@ void SemanticIndex::clearWorkspaceFileAnalysisBands()
 SemanticAnalysisBandMetadata SemanticIndex::analysisBandForFile(
     const QString& fileName) const
 {
+    if (m_workspaceFileAnalysisBands.isEmpty())
+        return {};
     const QString normalized = normalizedStoreFileName(fileName);
     if (normalized.isEmpty())
         return {};
@@ -169,8 +171,19 @@ SemanticSymbolRecord SemanticIndex::recordWithAnalysisBand(
 QList<SemanticSymbolRecord> SemanticIndex::recordsWithAnalysisBands(
     QList<SemanticSymbolRecord> records) const
 {
-    for (SemanticSymbolRecord& record : records)
-        record = recordWithAnalysisBand(record);
+    if (m_workspaceFileAnalysisBands.isEmpty())
+        return records;
+    QString previousFile;
+    SemanticAnalysisBandMetadata band;
+    for (qsizetype i = 0; i < records.size(); ++i) {
+        const auto& file = records.at(i).location.fileName;
+        if (file != previousFile) {
+            previousFile = file;
+            band = analysisBandForFile(file);
+        }
+        if (band.isValid())
+            records[i].analysisBand = band;
+    }
     return records;
 }
 
@@ -278,6 +291,15 @@ QList<SemanticSymbolRecord> SemanticIndex::getSymbolRecords(const QString& fileN
 QList<SemanticSymbolRecord> SemanticIndex::getSymbolRecordsByName(const QString& name) const
 {
     return m_snapshot ? recordsWithAnalysisBands(m_snapshot->getSymbolRecordsByName(name))
+                      : QList<SemanticSymbolRecord>{};
+}
+
+QList<SemanticSymbolRecord> SemanticIndex::getSymbolRecordsByName(
+    const QString& name, const QString& fileName) const
+{
+    if (fileName.isEmpty())
+        return getSymbolRecordsByName(name);
+    return m_snapshot ? recordsWithAnalysisBands(m_snapshot->getSymbolRecordsByName(name, fileName))
                       : QList<SemanticSymbolRecord>{};
 }
 

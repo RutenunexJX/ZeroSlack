@@ -1,4 +1,5 @@
 #include "templateinputservice.h"
+#include "completioncommandkindadapter.h"
 #include "editorfileidentity.h"
 #include "effectivevalueservice.h"
 #include "../simulation/simdock/core/wavegroups.h"
@@ -47,14 +48,14 @@ QHash<QString, QString> constants(const TemplateInputContext &context)
         return result;
     SemanticIndex local;
     local.setSnapshot(context.snapshot);
-    auto records =
-        local.getCommandCompletionSymbolRecords(context.location, CompletionCommandKind::Parameter);
-    records += local.getCommandCompletionSymbolRecords(context.location, CompletionCommandKind::Localparam);
-    for (const auto &record : records)
-    {
-        const auto &info = record.presentation.defaultInfo;
-        if (info.available && !info.valueText.isEmpty())
-            result.insert(record.name, info.valueText);
+    const auto groups = local.getCommandCompletionSymbolRecordGroups(
+        context.location, {CompletionCommandKind::Parameter, CompletionCommandKind::Localparam});
+    for (const auto &group : groups) {
+        for (const auto &record : group) {
+            const auto &info = record.presentation.defaultInfo;
+            if (info.available && !info.valueText.isEmpty())
+                result.insert(record.name, info.valueText);
+        }
     }
     return result;
 }
@@ -192,13 +193,6 @@ TemplateInputCandidates TemplateInputService::candidates(const QVariantMap &inpu
         result.reason = QStringLiteral("Current Slang facts are not available. Retry Up/Down after analysis.");
         return result;
     }
-    SemanticIndex local;
-    local.setSnapshot(context.snapshot);
-    const auto all = context.snapshot->getSymbolRecords();
-    QSet<QString> visibleParameters;
-    for (auto category : {CompletionCommandKind::Parameter, CompletionCommandKind::Localparam})
-        for (const auto &record : local.getCommandCompletionSymbolRecords(context.location, category))
-            visibleParameters.insert(symbolStableKeyText(record.stableKey));
     const auto dependency = input.value("instanceSlot").toString();
     const auto instance = bindings.value(dependency).trimmed();
     if (!dependency.isEmpty() && instance.isEmpty())
@@ -209,14 +203,35 @@ TemplateInputCandidates TemplateInputService::candidates(const QVariantMap &inpu
     const auto enumExpression = bindings.value(input.value("enumOf").toString());
     const auto role = input.value("role").toString();
     const auto scope = input.value("scope", dependency.isEmpty() ? "visible" : "instance").toString();
+    QHash<QString, SymbolStableKey> visibleValues;
+    QSet<QString> visibleParameters;
+    if (scope == "visible" && kind != "Module" && kind != "Instance") {
+        SemanticIndex local;
+        local.setSnapshot(context.snapshot);
+        const auto groups = local.getCommandCompletionSymbolRecordGroups(context.location,
+            {CompletionCommandKind::VisibleSymbol, CompletionCommandKind::Parameter, CompletionCommandKind::Localparam});
+        for (const auto &record : groups.first()) {
+            if (!record.name.isEmpty() && completionIsValueRecord(record))
+                visibleValues.insert(record.name, record.stableKey);
+        }
+        for (qsizetype i = 1; i < groups.size(); ++i)
+            for (const auto &record : groups.at(i))
+                visibleParameters.insert(symbolStableKeyText(record.stableKey));
+    }
+    const auto all = kind == "Module" ? context.snapshot->getSymbolRecordsByDeclarationKind(Kind::Module)
+                                      : context.snapshot->getSymbolRecords();
+    const bool variableOnly = input.value("variableOnly").toBool();
+    const bool moduleVariable = input.value("moduleVariable").toBool();
+    const bool closedChoice = input.value("closedChoice").toBool();
+    const bool recursive = input.value("recursive").toBool();
     for (const auto &record : all)
     {
         if (kind == "Module") {
-            if (record.declarationKind == Kind::Module) result.values << record.name;
+            result.values << record.name;
             continue;
         }
-        if (input.value("variableOnly").toBool() && record.collectorKind == SymbolTaxonomy::CollectorKind::Wire) continue;
-        if (input.value("moduleVariable").toBool() && !record.presentation.directModuleVariable)
+        if (variableOnly && record.collectorKind == SymbolTaxonomy::CollectorKind::Wire) continue;
+        if (moduleVariable && !record.presentation.directModuleVariable)
             continue;
         if (kind == "Instance")
         {
@@ -249,7 +264,7 @@ TemplateInputCandidates TemplateInputService::candidates(const QVariantMap &inpu
             }
             if (!role.isEmpty()) {
                 const auto manual = context.roles.value(roleKey(record, path)).toString();
-                if (input.value("closedChoice").toBool()) {
+                if (closedChoice) {
                     if (info.signalRoleConflict) {
                         result.reason = path + ": " + info.signalRoleIssues.join(" "); return;
                     }
@@ -305,13 +320,14 @@ TemplateInputCandidates TemplateInputService::candidates(const QVariantMap &inpu
         };
         if (scope == "visible")
         {
-            const auto resolved = local.resolveVisibleValueRecord(record.name, context.location);
+            const auto resolved = visibleValues.constFind(record.name);
             if ((parameter && visibleParameters.contains(symbolStableKeyText(record.stableKey))) ||
-                resolved.stableKey == record.stableKey)
+                (resolved != visibleValues.cend() ? resolved.value() == record.stableKey
+                    : record.stableKey.symbolName.isEmpty() && record.stableKey == SymbolStableKey{}))
             {
                 const auto path = record.presentation.qualifiedScopePath + QLatin1Char('.') + record.name;
                 const auto actual = record.presentation.objectInfoByPath.constFind(path);
-                if (input.value("closedChoice").toBool() && actual == record.presentation.objectInfoByPath.cend()) continue;
+                if (closedChoice && actual == record.presentation.objectInfoByPath.cend()) continue;
                 consider(record.name, path, actual == record.presentation.objectInfoByPath.cend()
                     ? record.presentation.defaultInfo : actual.value());
             }
@@ -331,7 +347,7 @@ TemplateInputCandidates TemplateInputService::candidates(const QVariantMap &inpu
                     continue;
                 if (scope == "instance" && instance.isEmpty())
                     continue;
-                if (!instance.isEmpty() && !input.value("recursive").toBool() &&
+                if (!instance.isEmpty() && !recursive &&
                     it.key().mid(instance.size() + 1).contains(QLatin1Char('.')))
                     continue;
                 consider(it.key(), it.key(), it.value());
@@ -342,7 +358,7 @@ TemplateInputCandidates TemplateInputService::candidates(const QVariantMap &inpu
     result.values.sort(Qt::CaseSensitive);
     if (result.values.isEmpty() && result.reason.isEmpty())
         result.reason =
-            input.value("closedChoice").toBool()
+            closedChoice
                 ? QStringLiteral("No current compatible %1 signal has a supported DUT usage and connection, or an explicit annotation. Unresolved signals remain unavailable.").arg(role)
             : !role.isEmpty()
                 ? QStringLiteral("No matching %1 role is assigned. Use Signal roles in Templates.").arg(role)

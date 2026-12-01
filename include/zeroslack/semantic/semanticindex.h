@@ -619,6 +619,8 @@ public:
         const QString& fileName = QString()) const;
     QList<SemanticSymbolRecord> getSymbolRecordsByName(
         const QString& name) const;
+    QList<SemanticSymbolRecord> getSymbolRecordsByName(
+        const QString& name, const QString& fileName) const;
     QList<SemanticSymbolRecord> getSymbolRecordsByOwner(
         const QString& ownerName) const;
     QList<SemanticSymbolRecord> getSymbolRecordsByDeclarationKind(

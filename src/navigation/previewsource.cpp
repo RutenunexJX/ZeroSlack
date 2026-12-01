@@ -3,16 +3,22 @@
 #include "semanticindexsnapshot.h"
 
 namespace {
-int offsetAt(const QString& text, int line, int column) {
-    if (line < 1 || column < 1) return -1;
-    int start = 0;
+qsizetype lineStartAt(const QString& text, int line, qsizetype start = 0) {
+    if (line < 1) return -1;
     for (int row = 1; row < line; ++row) {
-        const int newline = text.indexOf('\n', start);
+        const auto newline = text.indexOf('\n', start);
         if (newline < 0) return -1;
         start = newline + 1;
     }
-    int end = text.indexOf('\n', start);
-    if (end < 0) end = text.size();
+    return start;
+}
+qsizetype lineEndAt(const QString& text, qsizetype start) {
+    const auto newline = text.indexOf('\n', start);
+    return newline < 0 ? text.size() : newline;
+}
+qsizetype offsetInLine(const QString& text, qsizetype start, qsizetype column) {
+    if (start < 0 || column < 1) return -1;
+    const auto end = lineEndAt(text, start);
     return column - 1 <= end - start ? start + column - 1 : -1;
 }
 }
@@ -62,30 +68,35 @@ PreviewExcerpt PreviewSource::excerpt(int line, int column, int endLine, int end
         result.reason = QStringLiteral("The current document is empty; no code preview is available.");
         return result;
     }
-    const auto lines = text.split('\n');
-    if (line <= 0 || line > lines.size()) {
+    const auto anchor = lineStartAt(text, line);
+    if (anchor < 0) {
         result.stale = text != locationText;
         result.reason = QStringLiteral("Preview location is no longer available. Refresh analysis.");
         return result;
     }
-    if (offsetAt(locationText, line, qMax(1, column)) < 0
+    const bool sameSource = text == locationText;
+    const auto witness = sameSource ? anchor : lineStartAt(locationText, line);
+    auto endOffset = [&](const QString& source, qsizetype start) -> qsizetype {
+        if (start < 0 || endLine < line) return -1;
+        return offsetInLine(source, lineStartAt(source, endLine - line + 1, start), endColumn);
+    };
+    if (offsetInLine(locationText, witness, qMax(1, column)) < 0
         || (endLine > 0 && endColumn > 0
             && (endLine < line || (endLine == line && endColumn <= column)
-                || offsetAt(locationText, endLine, endColumn) < 0))) {
+                || endOffset(locationText, witness) < 0))) {
         result.stale = true;
         result.reason = QStringLiteral("Preview range does not match its analysis source. Refresh analysis.");
         return result;
     }
-    if (text != locationText) {
+    if (!sameSource) {
         // Permit edits after the witnessed anchor (e.g. an unsaved same-line
         // note). Any changed prefix or anchor invalidates its old coordinates.
         if (endLine < line || (endLine == line && endColumn <= column)) {
             endLine = line;
-            const auto oldLines = locationText.split('\n');
-            endColumn = line <= oldLines.size() ? oldLines[line-1].size()+1 : 0;
+            endColumn = int(lineEndAt(locationText, witness) - witness) + 1;
         }
-        const int end = offsetAt(locationText,endLine,endColumn);
-        const int currentEnd = offsetAt(text,endLine,endColumn);
+        const auto end = endOffset(locationText, witness);
+        const auto currentEnd = endOffset(text, anchor);
         if (end < 0 || end != currentEnd
             || QStringView(text).first(end) != QStringView(locationText).first(end)) {
             result.stale = true;
@@ -93,10 +104,16 @@ PreviewExcerpt PreviewSource::excerpt(int line, int column, int endLine, int end
             return result;
         }
     }
-    result.firstLine = qMax(1,line-qMax(0,before));
-    const int last = qMin(int(lines.size()),line+qMax(0,after));
-    for (int row=result.firstLine; row<=last; ++row) result.lines.append(lines[row-1]);
-    if (!result.lines.isEmpty() && result.lines.last().isEmpty() && last == lines.size()) result.lines.removeLast();
+    result.firstLine = qMax(1, line - qMax(0, before));
+    auto start = anchor;
+    for (int row = line; row > result.firstLine; --row)
+        start = start < 2 ? 0 : text.lastIndexOf('\n', start - 2) + 1;
+    const qint64 last = qint64(line) + qMax(0, after);
+    for (qint64 row = result.firstLine; row <= last && start < text.size(); ++row) {
+        const auto end = lineEndAt(text, start);
+        result.lines.append(text.mid(start, end - start));
+        start = end + 1;
+    }
     result.available = !result.lines.isEmpty();
     return result;
 }

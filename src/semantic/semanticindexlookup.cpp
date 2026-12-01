@@ -248,47 +248,66 @@ QList<SemanticSymbolSearchResult> SemanticIndex::searchSymbols(
     const SemanticSymbolSearchQuery& query) const
 {
     QList<SemanticSymbolSearchResult> result;
-    const QList<SemanticSymbolRecord> records =
-        getSymbolRecords(query.fileName);
-    for (const SemanticSymbolRecord& record : records) {
-        if (!symbolSearchTypeMatches(record,
-                                     query.declarationKinds,
-                                     query.intent))
-            continue;
-
-        const int score = symbolSearchMatchScore(record.name, query);
-        if (score <= 0)
-            continue;
-
-        SemanticSymbolSearchResult item;
-        item.symbolRecord = record;
-        item.symbolStableKey = item.symbolRecord.stableKey;
-        item.score = score;
-        result.append(item);
+    if (!m_snapshot || query.maxResults == 0)
+        return result;
+    QList<SemanticSymbolRecord> records;
+    if (query.exactMatch && query.caseSensitive && !query.text.isEmpty()) {
+        records = query.fileName.isEmpty()
+            ? m_snapshot->getSymbolRecordsByName(query.text)
+            : m_snapshot->getSymbolRecordsByName(query.text, query.fileName);
+    } else {
+        records = m_snapshot->getSymbolRecords(query.fileName);
     }
-
-    std::stable_sort(result.begin(), result.end(),
-                     [](const SemanticSymbolSearchResult& a,
-                        const SemanticSymbolSearchResult& b) {
+    QString lastFile;
+    SemanticAnalysisBandMetadata band;
+    const auto effectiveBand = [&](const SemanticSymbolRecord& record) -> const SemanticAnalysisBandMetadata& {
+        if (!m_workspaceFileAnalysisBands.isEmpty() && lastFile != record.location.fileName) {
+            lastFile = record.location.fileName;
+            band = analysisBandForFile(lastFile);
+        }
+        return band.isValid() ? band : record.analysisBand;
+    };
+    struct Match {
+        qsizetype index;
+        int score;
+        int bandPriority;
+    };
+    QList<Match> matches;
+    for (qsizetype i = 0; i < records.size(); ++i) {
+        const auto& record = records.at(i);
+        const int score = symbolSearchMatchScore(record.name, query);
+        if (score <= 0 || !symbolSearchTypeMatches(record, query.declarationKinds, query.intent))
+            continue;
+        matches.append({i, score, semanticAnalysisBandSortPriority(effectiveBand(record))});
+    }
+    const auto rankedBefore = [&](const Match& a, const Match& b) {
         if (a.score != b.score)
             return a.score > b.score;
-        const int aBandPriority =
-            semanticSymbolAnalysisBandSortPriority(a.symbolRecord);
-        const int bBandPriority =
-            semanticSymbolAnalysisBandSortPriority(b.symbolRecord);
-        if (aBandPriority != bBandPriority)
-            return aBandPriority < bBandPriority;
-        if (a.symbolRecord.location.fileName != b.symbolRecord.location.fileName)
-            return a.symbolRecord.location.fileName
-                < b.symbolRecord.location.fileName;
-        if (a.symbolRecord.location.startLine != b.symbolRecord.location.startLine)
-            return a.symbolRecord.location.startLine
-                < b.symbolRecord.location.startLine;
-        return a.symbolRecord.name < b.symbolRecord.name;
-    });
-
-    if (query.maxResults >= 0 && result.size() > query.maxResults)
-        result = result.mid(0, query.maxResults);
+        if (a.bandPriority != b.bandPriority)
+            return a.bandPriority < b.bandPriority;
+        const auto& left = records.at(a.index);
+        const auto& right = records.at(b.index);
+        if (left.location.fileName != right.location.fileName)
+            return left.location.fileName < right.location.fileName;
+        if (left.location.startLine != right.location.startLine)
+            return left.location.startLine < right.location.startLine;
+        if (left.name != right.name)
+            return left.name < right.name;
+        return a.index < b.index;
+    };
+    const qsizetype count = query.maxResults < 0 ? matches.size()
+        : qMin<qsizetype>(query.maxResults, matches.size());
+    if (count < matches.size())
+        std::partial_sort(matches.begin(), matches.begin() + count, matches.end(), rankedBefore);
+    else
+        std::sort(matches.begin(), matches.end(), rankedBefore);
+    result.reserve(count);
+    for (qsizetype i = 0; i < count; ++i) {
+        const Match& match = matches.at(i);
+        const auto& record = records.at(match.index);
+        auto& item = result.emplaceBack(record, record.stableKey, match.score);
+        item.symbolRecord.analysisBand = effectiveBand(record);
+    }
     return result;
 }
 
@@ -302,9 +321,13 @@ SemanticDefinitionResult SemanticIndex::resolveDefinition(
     }
 
     SemanticDefinitionResult local = bestDefinitionFromCandidates(
-        getSymbolRecords(query.fileName),
+        getSymbolRecordsByName(query.symbolName, query.fileName),
         query,
         true);
+    // Keep the diagnostic candidate population comparable across indexed and linear queries.
+    if (m_snapshot)
+        local.inspectedCandidateCount = query.fileName.isEmpty()
+            ? m_snapshot->symbolRecordCount() : m_snapshot->symbolRecordCount(query.fileName);
     if (local.found) {
         local.localFile =
             definitionRecordIsInQueryFile(local.symbolRecord, query.fileName);

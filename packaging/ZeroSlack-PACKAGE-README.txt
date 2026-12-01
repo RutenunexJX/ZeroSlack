@@ -1,5 +1,7 @@
 Release 0.35.24 retires the embedded xIPs browser and asset synchronization adapter. Existing HDL files, local template inputs and project receipts remain available in their original directories. Wave blocks use the bundled Tickx editor.
 
+Workspace search, completion, template inputs, source navigation and signal feedback use the updated editor and semantic indexes. DeskGrid can open a dedicated workspace and restore its editing state when a node is expanded again.
+
 Release 0.35.23 preserves the order of adjacent empty template inputs, keeps mirrored input in a single undo step, and speeds up large multi-cursor edits. Header include checks now recognize mutually exclusive conditional branches.
 
 Release 0.35.22 restores cached workspace analysis and Design top-module candidates on reopen. Activity shows the number of source files processed. Signal Trace shares analysis across equivalent instances, and local edits reuse unaffected results. Opening a workspace with an older cache rebuilds it once.

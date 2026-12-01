@@ -54,6 +54,13 @@ void semanticCases(const QString& root) {
     auto records = slang.extractSymbolRecords(path, text);
     auto snapshot = SemanticIndexSnapshot::fromSymbolRecords(records, {}, {}, {{path,text}});
     index.setSnapshot(std::make_shared<SemanticIndexSnapshot>(snapshot));
+    SemanticDefinitionQuery missing;
+    missing.fileName = path;
+    missing.symbolName = QStringLiteral("absent_in_this_file");
+    const auto miss = index.resolveDefinition(missing);
+    check(!miss.found && miss.missReason == SemanticDefinitionMissReason::NoMatchingName
+              && miss.inspectedCandidateCount == records.size() && miss.matchingNameCandidateCount == 0,
+          "indexed definition miss preserves file population and reason");
     SemanticQueryContext context; context.fileName = path; context.moduleName = "top_a"; context.cursorLine = 12;
     const auto members = service.findStructMemberCompletionRecords({"item"}, "top_a", {}, context);
     check(names(members) == QStringList({"ALPHA","alpha"}), "same-file modules and alias keep exact case-distinct type members");

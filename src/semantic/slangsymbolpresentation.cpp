@@ -25,8 +25,6 @@
 #include <slang/syntax/SyntaxVisitor.h>
 #include <slang/text/SourceManager.h>
 
-#include <QDir>
-#include <QFileInfo>
 #include <QHash>
 #include <QSet>
 #include <QStringList>
@@ -41,17 +39,7 @@ namespace {
 using namespace slang::ast;
 using namespace slang::syntax;
 
-QString normalizedFileName(const QString& fileName)
-{
-    if (fileName.isEmpty())
-        return QString();
-    QString result = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    result = result.toCaseFolded();
-#endif
-    return result;
-}
+using slang_symbols::detail::normalizedSourceFileName;
 
 QString flattenSyntaxText(QString text)
 {
@@ -202,7 +190,7 @@ QString portSourcePresentationKey(
     if (!position.isValid())
         return QString();
     return QStringLiteral("%1|%2|%3|o")
-        .arg(normalizedFileName(position.fileName))
+        .arg(normalizedSourceFileName(position.fileName))
         .arg(position.position)
         .arg(portName);
 }
@@ -417,7 +405,7 @@ QString identityKey(const slang::SourceManager* sourceManager,
     const slang_symbols::detail::QTextDocumentSourcePosition position =
         slang_symbols::detail::qTextDocumentSourcePosition(
             sourceManager, symbol.location);
-    const QString fileName = normalizedFileName(position.fileName);
+    const QString fileName = normalizedSourceFileName(position.fileName);
     if (fileName.isEmpty() || !position.isValid())
         return QString();
     return QStringLiteral("%1|%2|%3|%4")
@@ -429,7 +417,7 @@ QString identityKey(const slang::SourceManager* sourceManager,
 
 QString identityKey(const SemanticSymbolRecord& record)
 {
-    const QString fileName = normalizedFileName(record.location.fileName);
+    const QString fileName = normalizedSourceFileName(record.location.fileName);
     if (fileName.isEmpty() || record.location.position < 0)
         return QString();
     return QStringLiteral("%1|%2|%3|%4")
@@ -462,7 +450,7 @@ QString semanticDeclarationIdentity(
     const auto position =
         slang_symbols::detail::qTextDocumentSourcePosition(
             sourceManager, symbol.location);
-    const QString fileName = normalizedFileName(position.fileName);
+    const QString fileName = normalizedSourceFileName(position.fileName);
     if (fileName.isEmpty() || !position.isValid())
         return QString();
     return QStringLiteral("%1|%2|%3|%4")
@@ -2318,12 +2306,12 @@ EffectiveValueFact factForRange(
     const slang_symbols::detail::QTextDocumentSourcePosition end =
         slang_symbols::detail::qTextDocumentSourcePosition(
             sourceManager, range.end());
-    if (!start.isValid() || !end.isValid()
-        || normalizedFileName(start.fileName)
-               != normalizedFileName(end.fileName)) {
+    if (!start.isValid() || !end.isValid())
         return fact;
-    }
-    fact.fileName = normalizedFileName(start.fileName);
+    const QString fileName = normalizedSourceFileName(start.fileName);
+    if (start.fileName != end.fileName && fileName != normalizedSourceFileName(end.fileName))
+        return fact;
+    fact.fileName = fileName;
     fact.startPosition = start.position;
     fact.endPosition = end.position;
     fact.line = start.line;
@@ -3059,8 +3047,9 @@ void slang_symbols::populateSymbolPresentations(
     QHash<QString, QStringList> actualInstances,actualInstanceDeclarations;
     auto instanceVisitor = makeVisitor([&](auto& visitor, const InstanceSymbol& instance) {
         const auto key = identityKey(sourceManager, instance.getDefinition());
-        actualInstances[key] << QString::fromStdString(instance.getHierarchicalPath());
-        actualInstanceDeclarations[identityKey(sourceManager,instance)] << QString::fromStdString(instance.getHierarchicalPath());
+        const QString path = QString::fromStdString(instance.getHierarchicalPath());
+        actualInstances[key] << path;
+        actualInstanceDeclarations[identityKey(sourceManager,instance)] << path;
         visitor.visitDefault(instance);
     },[&](auto& visitor,const GenerateBlockSymbol& block){if(!block.isUninstantiated)visitor.visitDefault(block);},
       [&](auto&,const UninstantiatedDefSymbol& instance){actualInstanceDeclarations[identityKey(sourceManager,instance)] << QString::fromStdString(instance.getHierarchicalPath());});

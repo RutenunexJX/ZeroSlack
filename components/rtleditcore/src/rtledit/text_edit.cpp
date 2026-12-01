@@ -153,13 +153,31 @@ std::optional<std::string> applyTextEditsToString(
 std::optional<std::string> applyIndexedTextEditsToString(
     std::string text, const std::vector<IndexedWorkspaceTextEdit>& edits) {
     auto previousStart = text.size();
+    bool shiftsText = false;
     for (const auto& indexed : edits) {
         const auto& offsets = indexed.offsets;
-        if (offsets.end > previousStart || offsets.start > offsets.end || offsets.end > text.size()) return std::nullopt;
-        text.replace(offsets.start, offsets.end - offsets.start, indexed.edit.newText);
+        if (offsets.end > previousStart || offsets.start > offsets.end) return std::nullopt;
+        shiftsText |= indexed.edit.newText.size() != offsets.end - offsets.start;
         previousStart = offsets.start;
     }
-    return text;
+    if (edits.size() <= 1 || !shiftsText) {
+        for (const auto& indexed : edits) {
+            const auto [start, end] = indexed.offsets;
+            text.replace(start, end - start, indexed.edit.newText);
+        }
+        return text;
+    }
+
+    std::string result;
+    result.reserve(text.size());
+    std::size_t copied = 0;
+    for (auto it = edits.rbegin(); it != edits.rend(); ++it) {
+        result.append(text, copied, it->offsets.start - copied);
+        result.append(it->edit.newText);
+        copied = it->offsets.end;
+    }
+    result.append(text, copied);
+    return result;
 }
 
 }  // namespace rtledit

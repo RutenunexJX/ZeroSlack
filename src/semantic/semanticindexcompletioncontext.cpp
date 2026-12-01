@@ -176,9 +176,7 @@ SemanticSymbolRecord SemanticIndex::resolveVisibleValueRecord(
     for (const auto& record : records) {
         if (record.name != name)
             continue;
-        using Kind = SymbolTaxonomy::DeclarationKind;
-        if (record.declarationKind == Kind::StructVariable || record.declarationKind == Kind::Signal
-            || record.declarationKind == Kind::Port || record.collectorKind == SymbolTaxonomy::CollectorKind::EnumVariable)
+        if (completionIsValueRecord(record))
             matches.append(record);
     }
     return matches.size() == 1 ? matches.first() : SemanticSymbolRecord{};

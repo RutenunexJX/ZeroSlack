@@ -1179,6 +1179,7 @@ WorkspaceEditSourceDiff buildWorkspaceEditSourceDiff(
 
         std::vector<IndexedWorkspaceTextEdit> indexedEdits;
         indexedEdits.reserve(fileEdits.size());
+        const TextCoordinateIndex coordinates(snapshot->text);
 
         for (std::size_t i = 0; i < fileEdits.size(); ++i) {
             const auto& edit = fileEdits[i];
@@ -1190,7 +1191,7 @@ WorkspaceEditSourceDiff buildWorkspaceEditSourceDiff(
                     "Edit range end precedes start.");
             }
 
-            const auto offsets = rangeToOffsets(snapshot->text, edit.range);
+            const auto offsets = coordinates.offsets(edit.range);
             if (!offsets) {
                 return sourceDiffFailureForPlan(
                     plan,
@@ -1199,10 +1200,8 @@ WorkspaceEditSourceDiff buildWorkspaceEditSourceDiff(
                     "Edit range is outside document bounds.");
             }
 
-            const auto actualText = snapshot->text.substr(
-                offsets->start,
-                offsets->end - offsets->start);
-            if (actualText != edit.expectedText) {
+            if (snapshot->text.compare(offsets->start, offsets->end - offsets->start,
+                                       edit.expectedText) != 0) {
                 return sourceDiffFailureForPlan(
                     plan,
                     SourceDiffStatus::RangeTextMismatch,
@@ -1236,9 +1235,9 @@ WorkspaceEditSourceDiff buildWorkspaceEditSourceDiff(
             }
         }
 
-        const auto afterText = applyTextEditsToString(
+        const auto afterText = applyIndexedTextEditsToString(
             snapshot->text,
-            buildTextEditApplicationOrder(std::move(indexedEdits)));
+            buildIndexedTextEditApplicationOrder(std::move(indexedEdits)));
         if (!afterText) {
             return sourceDiffFailureForPlan(
                 plan,

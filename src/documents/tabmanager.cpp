@@ -1041,7 +1041,23 @@ void TabManager::createNewTab()
 
 bool TabManager::openFileInTab(const QString& requestedFileName)
 {
+    return openFileInTabImpl(requestedFileName, nullptr);
+}
+
+bool TabManager::openSourceFileInTab(const QString& fileName, QString& error)
+{
+    error.clear();
+    return openFileInTabImpl(fileName, &error);
+}
+
+bool TabManager::openFileInTabImpl(const QString& requestedFileName, QString* sourceError)
+{
     QString fileName = requestedFileName;
+    if (sourceError && (fileName.isEmpty() || RetiredDocument::isBlockDocument(fileName)
+                       || PdfDocumentPage::supportsFile(fileName) || WebDocumentPage::supportsFile(fileName))) {
+        *sourceError = tr("Choose a text source file.");
+        return false;
+    }
     if (fileName.isEmpty()) {
         fileName = fileIo.promptOpenFile(
             qobject_cast<QWidget*>(parent()));
@@ -1066,8 +1082,7 @@ bool TabManager::openFileInTab(const QString& requestedFileName)
 
     if (PdfDocumentPage::supportsFile(fileName)) return openPdfDocument(fileName) != nullptr;
     if (WebDocumentPage::supportsFile(fileName)) return openWebDocument(fileName) != nullptr;
-    SharedDocument* document =
-        acquireFileDocument(fileName);
+    SharedDocument* document = acquireFileDocument(fileName, nullptr, sourceError);
     if (!document)
         return false;
     MyCodeEditor* editor =
@@ -2948,7 +2963,7 @@ bool TabManager::bindEditorToDocument(
 
 SharedDocument* TabManager::acquireFileDocument(
     const QString& fileName,
-    bool* loaded)
+    bool* loaded, QString* error)
 {
     if (loaded)
         *loaded = false;
@@ -2961,8 +2976,13 @@ SharedDocument* TabManager::acquireFileDocument(
             *loaded = true;
         return existing;
     }
-    const auto source = fileIo.readFile(qobject_cast<QWidget*>(parent()), fileName);
+    const auto source = error ? readDocumentFile(fileName) : fileIo.readFile(qobject_cast<QWidget*>(parent()), fileName);
     if (!source.available) {
+        if (error) *error = source.failureReason;
+        return nullptr;
+    }
+    if (error && source.text.contains(QChar::Null)) {
+        *error = tr("The file contains binary data. Choose a text source file.");
         return nullptr;
     }
     SharedDocument* document =

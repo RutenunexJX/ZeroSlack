@@ -431,12 +431,19 @@ void validateRecords(const QList<SemanticSymbolRecord>& records,
     const QList<SemanticRelationship>& relationships, const SemanticAnalysisInput& input)
 {
     QSet<QString> identities;
+    QSet<QString> validatedFiles;
     for(const auto& record:records) {
-        if(!record.stableKey.isValid() || !input.sources.contains(normalized(record.location.fileName))
+        if(!record.stableKey.isValid()
             || int(record.declarationKind)<0 || int(record.declarationKind)>int(SymbolTaxonomy::DeclarationKind::User)
             || int(record.usageRole)<0 || int(record.usageRole)>int(SymbolTaxonomy::SymbolUsageRole::Process)
             || int(record.collectorKind)<0 || int(record.collectorKind)>int(SymbolTaxonomy::CollectorKind::PackageImport)) throw InvalidCache();
-        identities.insert(record.stableKey.toString());
+        const QString& file = record.location.fileName;
+        if (!validatedFiles.contains(file)) {
+            if (!input.sources.contains(normalized(file))) throw InvalidCache();
+            validatedFiles.insert(file);
+        }
+        if (!relationships.isEmpty())
+            identities.insert(record.stableKey.toString());
     }
     for(const auto& edge:relationships)
         if(!identities.contains(edge.fromStableKey.toString()) || !identities.contains(edge.toStableKey.toString())) throw InvalidCache();
@@ -615,19 +622,28 @@ std::optional<WorkspaceAnalysisResult> SemanticWorkspaceCache::restore(
         QHash<QString,std::uint64_t> revisions;
         for(auto it=request.documentRevisions.cbegin();it!=request.documentRevisions.cend();++it)
             revisions.insert(normalized(it.key()),it.value());
+        QHash<QString,std::uint64_t> revisionsBySpelling;
+        const auto documentRevision = [&](const QString& file) -> std::uint64_t {
+            if (revisions.isEmpty()) return 0;
+            auto found = revisionsBySpelling.constFind(file);
+            if (found == revisionsBySpelling.cend())
+                found = revisionsBySpelling.insert(file, revisions.value(normalized(file)));
+            return found.value();
+        };
         int handle=1;
         QHash<QString,int> handles;
         for(auto& record:records) {
-            record.localHandle=handle++; handles.insert(record.stableKey.toString(),record.localHandle);
+            record.localHandle=handle++;
+            if (!relationships.isEmpty()) handles.insert(record.stableKey.toString(),record.localHandle);
             record.presentation.computationRevision=revision;
-            record.presentation.documentRevision=revisions.value(normalized(record.location.fileName));
+            record.presentation.documentRevision=documentRevision(record.location.fileName);
         }
         for(auto& edge:relationships) { edge.fromId=handles.value(edge.fromStableKey.toString(),-1); edge.toId=handles.value(edge.toStableKey.toString(),-1); }
         for(auto& diagnostic:diagnostics) {
-            diagnostic.computationRevision=revision; diagnostic.documentRevision=revisions.value(normalized(diagnostic.fileName));
+            diagnostic.computationRevision=revision; diagnostic.documentRevision=documentRevision(diagnostic.fileName);
         }
         for(auto it=facts.begin();it!=facts.end();++it) for(auto& fact:it.value()) {
-            fact.computationRevision=revision; fact.documentRevision=revisions.value(normalized(fact.fileName));
+            fact.computationRevision=revision; fact.documentRevision=documentRevision(fact.fileName);
         }
         result.request=request; result.request.computationRevision=revision;
         result.generation=request.generation; result.analysisRevision=revision;

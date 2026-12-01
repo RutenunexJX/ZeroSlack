@@ -15,7 +15,13 @@ bool within(const QString& value,const QString& scope) {
 bool dependency(const SemanticSignalDependency& fact) {
     return fact.kind==SignalDependencyKind::Data || fact.kind==SignalDependencyKind::Port || fact.kind==SignalDependencyKind::Control;
 }
-struct Edge { int from,to; SignalFeedbackEdge value; SignalStorageBoundary boundary; bool certain; };
+struct DependencyFact {
+    QString key;
+    SemanticRelationship relation;
+    QStringList limitations;
+    QString id;
+};
+struct Edge { int from,to; qsizetype factIndex; SignalStorageBoundary boundary; bool certain; };
 }
 
 QString SignalFeedbackService::kindName(SignalFeedbackKind kind) {
@@ -38,7 +44,7 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
     }
     SignalTraceService trace(m_context);
     const auto& snapshot=*m_context.token.snapshot;
-    QList<SemanticRelationship> facts;
+    QList<DependencyFact> facts;
     QHash<QString,QList<SemanticSignalDependency>> driverFacts;
     QHash<QString,QStringList> unresolvedObjects;
     QSet<QString> seen;
@@ -68,7 +74,7 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
             if (!dependency(fact) || !within(fact.fromInstance,instancePath)) continue;
             const QString key=semanticRelationshipStableKeyText(edge);
             if (seen.contains(key)) continue;
-            seen.insert(key); facts.append(edge);
+            seen.insert(key); facts.append({key,edge,{},{}});
             if (facts.size()>=8192) { partial(QStringLiteral("Dependency limit reached (8192); results are incomplete.")); break; }
         }
         if (facts.size()>=8192) break;
@@ -77,7 +83,7 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
         report.status=SignalTraceStatus::Unavailable; report.limitations<<QStringLiteral("This instance is absent from the captured elaboration."); return report;
     }
     std::sort(facts.begin(),facts.end(),[](const auto& a,const auto& b) {
-        return semanticRelationshipStableKeyText(a)<semanticRelationshipStableKeyText(b);
+        return a.key<b.key;
     });
     QHash<QString,int> nodes;
     QList<SignalTraceObject> objects;
@@ -91,8 +97,10 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
         const int index=objects.size(); nodes.insert(key,index); objects.append(object); return index;
     };
     bool budget=false;
-    for (const auto& relation:facts) {
+    for (qsizetype factIndex=0;factIndex<facts.size();++factIndex) {
         if (stop()) { report.status=SignalTraceStatus::Cancelled; return report; }
+        auto& entry=facts[factIndex];
+        const auto& relation=entry.relation;
         const auto& fact=*relation.signalDependency;
         auto from=trace.endpoint(relation,true), to=trace.endpoint(relation,false);
         if (!from.isConcrete() || !to.isConcrete()) { partial(QStringLiteral("An endpoint is unresolved.")); continue; }
@@ -115,21 +123,28 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
         if(fact.kind!=SignalDependencyKind::Control && !direct && (fromHigh>fromLow || toHigh>toLow)){
             certain=false;issues<<QStringLiteral("Vector expression has conservative bit dependencies; an exact bit mapping is unavailable.");
         }
+        entry.limitations=std::move(issues);
+        QList<int> targetNodes;
+        if (!direct && fromHigh>fromLow)
+            targetNodes.fill(-1,toHigh-toLow+1);
         for (qint64 a=fromLow;a<=fromHigh && !budget;++a) {
             const int source=node(from,a,fine);
             for (qint64 b=direct ? toLow+a-fromLow : toLow;b<=(direct ? toLow+a-fromLow : toHigh);++b) {
-                const int target=node(to,b,fine);
+                const auto offset=b-toLow;
+                int target=targetNodes.isEmpty() ? -1 : targetNodes.at(offset);
+                if (target<0) {
+                    target=node(to,b,fine);
+                    if (!targetNodes.isEmpty()) targetNodes[offset]=target;
+                }
                 if (source<0 || target<0 || edges.size()>=16384) { budget=true; break; }
-                auto evidence=trace.evidence(relation,to,fact.kind==SignalDependencyKind::Control ? SignalTraceRole::Control : SignalTraceRole::Write);
-                evidence.dependency.limitations=issues;
-                SignalFeedbackEdge value{hash(semanticRelationshipStableKeyText(relation)),objects[source],objects[target],evidence};
-                outgoing[source].append(edges.size()); edges.append({source,target,value,fact.boundary,certain});
+                outgoing[source].append(edges.size()); edges.append({source,target,factIndex,fact.boundary,certain});
             }
         }
         if (budget) { partial(QStringLiteral("Graph limit reached (4096 bit nodes / 16384 edges); results are incomplete.")); break; }
     }
     report.nodeCount=nodes.size(); report.edgeCount=edges.size();
     QSet<QString> findingIds;
+    QHash<qsizetype,SignalTraceEvidence> evidenceByFact;
     // Separate passes retain pure combinational subcycles inside mixed storage SCCs.
     for (const auto kind:{SignalFeedbackKind::Combinational,SignalFeedbackKind::Sequential,SignalFeedbackKind::Uncertain}) {
         auto uncertain=[](const Edge& edge) { return !edge.certain || edge.boundary==SignalStorageBoundary::Unknown || edge.boundary==SignalStorageBoundary::Latch; };
@@ -160,7 +175,11 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
             for (int at=start.from;at!=start.to;) { const int index=parent[at]; reverse.prepend(index); at=edges[index].from; }
             cycle.append(reverse);
             QStringList identity;
-            for (int index:cycle) identity<<edges[index].value.id;
+            for (int index:cycle) {
+                auto& entry=facts[edges[index].factIndex];
+                if (entry.id.isEmpty()) entry.id=hash(entry.key);
+                identity<<entry.id;
+            }
             identity.removeDuplicates(); identity.sort();
             const QString id=hash(m_context.workspaceId+QLatin1Char('|')+m_context.projectId+QLatin1Char('|')+instancePath
                 +QString::number(int(kind))+identity.join(QLatin1Char('|')));
@@ -168,7 +187,19 @@ SignalFeedbackReport SignalFeedbackService::analyze(const QString& instancePath,
             findingIds.insert(id);
             SignalFeedbackFinding finding; finding.id=id; finding.kind=kind;
             for (int index:cycle) {
-                finding.edges.append(edges[index].value); finding.limitations+=edges[index].value.evidence.dependency.limitations;
+                const auto& edge=edges[index];
+                const auto& entry=facts.at(edge.factIndex);
+                auto evidence=evidenceByFact.constFind(edge.factIndex);
+                if (evidence==evidenceByFact.cend()) {
+                    const auto& relation=entry.relation;
+                    const auto role=relation.signalDependency->kind==SignalDependencyKind::Control
+                        ? SignalTraceRole::Control : SignalTraceRole::Write;
+                    auto value=trace.evidence(relation,trace.endpoint(relation,false),role);
+                    value.dependency.limitations=entry.limitations;
+                    evidence=evidenceByFact.insert(edge.factIndex,std::move(value));
+                }
+                finding.edges.append({entry.id,objects.at(edge.from),objects.at(edge.to),evidence.value()});
+                finding.limitations+=entry.limitations;
             }
             finding.limitations.removeDuplicates();
             finding.limitations<<QStringLiteral("Static dependencies do not establish runtime oscillation or condition reachability.");

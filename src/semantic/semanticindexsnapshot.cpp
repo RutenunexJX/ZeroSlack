@@ -125,8 +125,13 @@ SemanticIndexSnapshot SemanticIndexSnapshot::fromSymbolRecords(
     QSet<int> used;
     for (const auto& record : records)
         result.m_nextHandle = qMax(result.m_nextHandle, record.localHandle + 1);
+    QString previousSpelling;
+    QString file;
     for (auto& record : records) {
-        const QString file = fileKey(record.location.fileName);
+        if (record.location.fileName != previousSpelling) {
+            previousSpelling = record.location.fileName;
+            file = fileKey(previousSpelling);
+        }
         if (!grouped.contains(file))
             files.append(file);
         if (record.localHandle < 0 || used.contains(record.localHandle))
@@ -198,6 +203,7 @@ void SemanticIndexSnapshot::replaceSymbolShard(const QString& file,
     }
     auto shard = std::make_shared<SymbolShard>();
     shard->records = std::move(records);
+    QSet<QString> referencedSpellings;
     for (int i = 0; i < shard->records.size(); ++i) {
         const auto& record = shard->records.at(i);
         shard->byName[record.name].append(i);
@@ -208,11 +214,13 @@ void SemanticIndexSnapshot::replaceSymbolShard(const QString& file,
             shard->byStableKey.insert(stable, i);
         m_recordsByHandle.insert(record.localHandle, {file, i});
         if (record.owner.stableKey.isValid())
-            shard->referencedFiles.insert(fileKey(record.owner.stableKey.fileName));
+            referencedSpellings.insert(record.owner.stableKey.fileName);
         if (record.type.stableKey.isValid())
-            shard->referencedFiles.insert(fileKey(record.type.stableKey.fileName));
+            referencedSpellings.insert(record.type.stableKey.fileName);
         m_nextHandle = qMax(m_nextHandle, record.localHandle + 1);
     }
+    for (const auto& spelling : std::as_const(referencedSpellings))
+        shard->referencedFiles.insert(fileKey(spelling));
     for (auto it = shard->byName.cbegin(); it != shard->byName.cend(); ++it)
         changeMembership(m_filesByName, it.key(), file, true);
     for (auto it = shard->byOwner.cbegin(); it != shard->byOwner.cend(); ++it)

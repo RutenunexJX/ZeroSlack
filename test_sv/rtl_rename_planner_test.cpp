@@ -1,4 +1,5 @@
 #include "rtlrenameplanner.h"
+#include "saferenameservice.h"
 
 #include "semanticindexsnapshot.h"
 #include "slangmanager.h"
@@ -345,6 +346,36 @@ int main(int argc, char** argv)
            temporary.isValid());
     if (!temporary.isValid())
         return 1;
+
+    {
+        const QString fileName = temporary.filePath(QStringLiteral("AliasRename.sv"));
+        const QString declaration = QStringLiteral("module ren;\nparameter int P_SIZE = 8;\n");
+        const QString saved = declaration + QStringLiteral("wire [P_SIZE:0] a, b;\nendmodule\n");
+        const QString edited = declaration + QStringLiteral("// P_SIZE\nwire [P_SIZE:0] x;\n"
+                                                            "wire [P_SIZE:0] y;\nendmodule\n");
+        SlangManager slang;
+        SemanticIndex index;
+        index.setSnapshot(std::make_shared<SemanticIndexSnapshot>(SemanticIndexSnapshot::fromSymbolRecords(
+            slang.extractSymbolRecords(fileName, saved), {}, {}, {{fileName, saved}})));
+        SafeRenamePlanQuery query;
+        query.fileName = fileName;
+        query.documentText = edited;
+        query.moduleName = QStringLiteral("ren");
+        query.symbolName = QStringLiteral("P_SIZE");
+        query.newName = QStringLiteral("P_WIDTH");
+        query.cursorPosition = declaration.indexOf(query.symbolName);
+        const auto proposal = SafeRenameService(&index).createRenamePlan(query);
+        QList<int> positions;
+        if (proposal.fileEdits.size() == 1) {
+            for (const auto& edit : proposal.fileEdits.first().edits)
+                positions.append(edit.startPosition);
+        }
+        expect("rename uses one open document and its unsaved positions for the cached file",
+               proposal.isReady() && proposal.fileEdits.size() == 1
+                   && proposal.fileEdits.first().fileName == fileName
+                   && positions == QList<int>{query.cursorPosition,
+                       int(edited.indexOf("[P_SIZE")) + 1, int(edited.lastIndexOf("[P_SIZE")) + 1});
+    }
 
     std::unique_ptr<Fixture> fixture =
         makeFixture(temporary.path());

@@ -28,6 +28,7 @@ namespace slang_symbols::detail {
 QString sourceIdentityFileName(
     const slang::SourceManager* sourceManager,
     slang::SourceLocation location);
+QString normalizedSourceFileName(const QString& fileName);
 
 struct QTextDocumentSourcePosition {
     QString fileName;

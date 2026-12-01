@@ -18,12 +18,10 @@ bool symbolSearchTypeMatches(const SemanticSymbolRecord& record,
                              const QList<SymbolTaxonomy::DeclarationKind>& declarationKinds,
                              SymbolTaxonomy::SymbolSearchIntent intent)
 {
-    const SymbolTaxonomy::SemanticMetadata metadata =
-        semanticMetadataForSymbolRecord(record);
     if (!declarationKinds.isEmpty()) {
         return declarationKinds.contains(record.declarationKind);
     }
-    return SymbolTaxonomy::matchesSearchIntent(metadata, intent);
+    return SymbolTaxonomy::matchesSearchIntent(semanticMetadataForSymbolRecord(record), intent);
 }
 
 bool semanticDefinitionRecordMatches(const SemanticSymbolRecord& record,

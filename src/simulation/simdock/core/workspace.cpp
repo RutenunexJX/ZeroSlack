@@ -31,17 +31,23 @@ QString resolvedPath(const QString& path)
     return QDir::cleanPath(result);
 }
 
-bool insideWorkspace(const QString& root, const QString& path)
+namespace {
+bool containsCanonicalPath(const QString& base, const QString& target)
 {
-    const QString base = QFileInfo(root).canonicalFilePath();
-    const QString target = resolvedPath(path);
 #ifdef Q_OS_WIN
     constexpr auto cs = Qt::CaseInsensitive;
 #else
     constexpr auto cs = Qt::CaseSensitive;
 #endif
-    return !base.isEmpty() && !target.isEmpty()
-        && (target.compare(base, cs) == 0 || target.startsWith(base.endsWith(QLatin1Char('/')) ? base : base + QLatin1Char('/'), cs));
+    return !base.isEmpty() && target.startsWith(base, cs)
+        && (target.size() == base.size() || base.endsWith(QLatin1Char('/'))
+            || target.at(base.size()) == QLatin1Char('/'));
+}
+}
+
+bool insideWorkspace(const QString& root, const QString& path)
+{
+    return containsCanonicalPath(QFileInfo(root).canonicalFilePath(), resolvedPath(path));
 }
 
 QString projectDirectory(const QString& root) { return QDir(root).filePath(QStringLiteral(".simdock/projects")); }
@@ -57,6 +63,7 @@ Scan scanWorkspace(const QString& root, const std::atomic_bool* cancelled, ScanM
         return scan;
     }
     if (cache && cache->root != scan.root) { cache->files.clear(); cache->root = scan.root; }
+    const QDir workspace(scan.root);
     QSet<QString> seenFiles;
     QStringList pending{scan.root};
     QSet<QString> visited;
@@ -65,11 +72,10 @@ Scan scanWorkspace(const QString& root, const std::atomic_bool* cancelled, ScanM
         if (cancelled && cancelled->load()) return scan;
         const QString path = pending.takeLast();
         const QString canonical = QFileInfo(path).canonicalFilePath();
-        if (!insideWorkspace(scan.root, path) || visited.contains(canonical)) continue;
+        if (!containsCanonicalPath(scan.root, canonical) || visited.contains(canonical)) continue;
         visited.insert(canonical);
         for (const auto& file : QDir(path).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
             if (cancelled && cancelled->load()) return scan;
-            if (!insideWorkspace(scan.root, file.absoluteFilePath())) continue;
             if (file.isDir()) {
                 if (!excluded.contains(file.fileName()) && !file.fileName().startsWith(QStringLiteral("build-"))
                     && !file.fileName().startsWith(QStringLiteral("cmake-build-"))) pending << file.absoluteFilePath();
@@ -78,7 +84,8 @@ Scan scanWorkspace(const QString& root, const std::atomic_bool* cancelled, ScanM
             const QString suffix = file.suffix().toLower();
             if (suffix != QStringLiteral("sv") && suffix != QStringLiteral("v")
                 && suffix != QStringLiteral("svh") && suffix != QStringLiteral("vh")) continue;
-            const QString relative = QDir(scan.root).relativeFilePath(file.absoluteFilePath());
+            if (!containsCanonicalPath(scan.root, file.canonicalFilePath())) continue;
+            const QString relative = workspace.relativeFilePath(file.absoluteFilePath());
             if (file.size() > 8 * 1024 * 1024) {
                 scan.messages << QStringLiteral("%1: skipped analysis because the file exceeds 8 MiB.").arg(relative);
                 continue;

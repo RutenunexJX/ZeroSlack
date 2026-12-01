@@ -8,6 +8,7 @@
 #include <QVector>
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <map>
 
 namespace StructuredWhitespaceFormatter {
@@ -20,11 +21,7 @@ struct LeafToken {
     QString text;
 };
 
-struct WhitespaceEdit {
-    int start = -1;
-    int end = -1;
-    QString replacement;
-};
+using EditRange = std::pair<int, int>;
 
 struct Part {
     int start = -1;
@@ -582,29 +579,23 @@ private:
 
     QString applyEdits()
     {
-        if (!m_valid)
+        if (!m_valid || m_edits.empty())
             return m_source;
-        std::sort(m_edits.begin(),
-                  m_edits.end(),
-                  [](const WhitespaceEdit& left,
-                     const WhitespaceEdit& right) {
-            if (left.start != right.start)
-                return left.start > right.start;
-            return left.end > right.end;
-        });
-
-        QString result = m_source;
-        int previousStart = m_source.size() + 1;
-        for (const WhitespaceEdit& edit : m_edits) {
-            if (edit.end > previousStart) {
+        QString result;
+        result.reserve(m_source.size());
+        int copied = 0;
+        const QStringView source(m_source);
+        for (const auto& [range, replacement] : m_edits) {
+            const auto [start, end] = range;
+            if (start < copied) {
                 m_valid = false;
                 return m_source;
             }
-            result.replace(edit.start,
-                           edit.end - edit.start,
-                           edit.replacement);
-            previousStart = edit.start;
+            result.append(source.sliced(copied, start - copied));
+            result.append(replacement);
+            copied = end;
         }
+        result.append(source.sliced(copied));
         return result;
     }
 
@@ -1603,21 +1594,26 @@ private:
             m_valid = false;
             return false;
         }
-        if (m_source.mid(start, end - start) == replacement)
+        if (QStringView(m_source).sliced(start, end - start) == replacement)
             return true;
 
-        for (const WhitespaceEdit& existing : m_edits) {
-            if (existing.start == start && existing.end == end) {
-                if (existing.replacement != replacement)
-                    m_valid = false;
-                return existing.replacement == replacement;
-            }
-            if (start < existing.end && end > existing.start) {
+        const EditRange range{start, end};
+        const auto next = m_edits.lower_bound(range);
+        if (next != m_edits.end() && next->first == range) {
+            if (next->second != replacement)
                 m_valid = false;
-                return false;
-            }
+            return next->second == replacement;
         }
-        m_edits.append({start, end, replacement});
+        const auto overlaps = [start, end](const EditRange& other) {
+            return start < other.second && end > other.first;
+        };
+        if ((next != m_edits.end() && overlaps(next->first))
+            || (next != m_edits.begin() && overlaps(std::prev(next)->first))) {
+            m_valid = false;
+            return false;
+        }
+        m_edits.emplace_hint(next, range, replacement);
+        m_editOrder.append(range);
         return true;
     }
 
@@ -1687,10 +1683,10 @@ private:
         }
     }
 
-    void rollbackEdits(int editCount, bool validBefore)
+    void rollbackEdits(qsizetype editCount, bool validBefore)
     {
-        while (m_edits.size() > editCount)
-            m_edits.removeLast();
+        while (m_editOrder.size() > editCount)
+            m_edits.erase(m_editOrder.takeLast());
         m_valid = validBefore;
     }
 
@@ -2922,7 +2918,7 @@ private:
 
     void formatModule(TSNode module)
     {
-        const int editCount = m_edits.size();
+        const auto editCount = m_editOrder.size();
         const bool validBefore = m_valid;
         TSNode conservativeNode =
             firstDirectNamedChild(module, "module_ansi_header");
@@ -3043,7 +3039,7 @@ private:
 
     void formatInstantiation(TSNode instance)
     {
-        const int editCount = m_edits.size();
+        const auto editCount = m_editOrder.size();
         const bool validBefore = m_valid;
         if (!formatInstantiationImpl(instance) || !m_valid) {
             rollbackEdits(editCount, validBefore);
@@ -3055,7 +3051,9 @@ private:
     int m_indentWidth = 4;
     const TSDocument& m_document;
     const QVector<int>& m_lineStarts;
-    QList<WhitespaceEdit> m_edits;
+    std::map<EditRange, QString> m_edits;
+    // A conservative module or instance rolls back just its newly accepted ranges.
+    QList<EditRange> m_editOrder;
     QList<LineRange> m_conservativeRanges;
     bool m_indentConditionalBranches = true;
     bool m_indentCaseItemBodies = true;

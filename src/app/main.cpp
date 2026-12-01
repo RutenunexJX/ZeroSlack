@@ -3,6 +3,10 @@
 #include "applicationthememanager.h"
 #include "symbolrelationshipengine.h"
 #include "version.h"
+#ifdef Q_OS_WIN
+#include "../integrations/deskgrid/deskgridsession.h"
+#include <QTemporaryDir>
+#endif
 #ifdef ZEROSLACK_AUTOMATION_TRANSPORT
 #include "automationhost.h"
 #endif
@@ -47,11 +51,39 @@ int main(int argc, char *argv[])
     const QCommandLineOption isolatedProfileOption(QStringLiteral("isolated-profile"),
         QStringLiteral("Use an independent local profile and do not register SuiteApp IPC."), QStringLiteral("directory"));
     parser.addOption(isolatedProfileOption);
+#ifdef Q_OS_WIN
+    const QCommandLineOption sessionOption("deskgrid-session", "Open a dedicated DeskGrid workspace session.", "endpoint");
+    const QCommandLineOption locatorOption("deskgrid-locator", "Initial source location in the workspace (JSON).", "json");
+    parser.addOptions({sessionOption, locatorOption});
+#endif
     parser.addOption({QStringLiteral("no-ui-animations"), QStringLiteral("Disable supported application animations; some Ela control animations remain.")});
     parser.process(a);
-    const bool isolated = parser.isSet(isolatedProfileOption);
-    const QString isolatedProfile = isolated ? QFileInfo(parser.value(isolatedProfileOption)).absoluteFilePath() : QString();
-    if (isolated && (parser.value(isolatedProfileOption).isEmpty() || !QDir().mkpath(isolatedProfile))) return 2;
+    QString isolatedProfile;
+    if (parser.isSet(isolatedProfileOption)) {
+        if (parser.value(isolatedProfileOption).isEmpty()) return 2;
+        isolatedProfile = QFileInfo(parser.value(isolatedProfileOption)).absoluteFilePath();
+        if (!QDir().mkpath(isolatedProfile)) return 2;
+    }
+#ifdef Q_OS_WIN
+    const bool hosted = parser.isSet(sessionOption);
+    const QString endpoint = parser.value(sessionOption);
+    std::unique_ptr<QTemporaryDir> sessionProfile;
+    if (hosted) {
+        if (endpoint.isEmpty() || parser.positionalArguments().size() != 1)
+            return ZeroSlack::reportDeskGridStartupError(endpoint, QObject::tr("Choose one workspace directory and retry."));
+        if (parser.isSet(locatorOption) && parser.value(locatorOption).trimmed().isEmpty())
+            return ZeroSlack::reportDeskGridStartupError(endpoint, QObject::tr("The source locator is empty. Update it and retry."));
+        const QDir base(isolatedProfile.isEmpty() ? QDir::tempPath() : isolatedProfile);
+        sessionProfile = std::make_unique<QTemporaryDir>(base.filePath("ZeroSlack-DeskGrid-XXXXXX"));
+        if (!sessionProfile->isValid())
+            return ZeroSlack::reportDeskGridStartupError(endpoint, QObject::tr("Could not create the independent node profile."));
+        isolatedProfile = sessionProfile->path();
+    } else if (parser.isSet(locatorOption)) {
+        QTextStream(stderr) << "--deskgrid-locator requires --deskgrid-session." << Qt::endl;
+        return 2;
+    }
+#endif
+    const bool isolated = !isolatedProfile.isEmpty();
     if (isolated) {
         qputenv("ZEROSLACK_PROFILE_ROOT", isolatedProfile.toUtf8());
         qputenv("ZEROSLACK_EDITING_TIME_STORAGE_PATH", (isolatedProfile + "/editing-time.json").toUtf8());
@@ -89,12 +121,16 @@ int main(int argc, char *argv[])
 #if defined(ZEROSLACK_ELA_BUILD)
     w.setWindowTitle(QStringLiteral("ZeroSlack — %1").arg(QString::fromLatin1(APP_VERSION)));
 #endif
-    w.show();
 #ifdef ZEROSLACK_AUTOMATION_TRANSPORT
     ZeroSlackAutomationHost automation(&w);
     QString automationError;
     if (!automation.start(&automationError)) qWarning().noquote() << automationError;
 #endif
+#ifdef Q_OS_WIN
+    if (hosted)
+        return ZeroSlack::runDeskGridSession(w, endpoint, parser.positionalArguments().first(), parser.value(locatorOption));
+#endif
+    w.show();
     if (isolated) w.setWindowTitle(QStringLiteral("ZeroSlack — isolated profile: %1").arg(QFileInfo(isolatedProfile).fileName()));
     const QStringList files = parser.positionalArguments();
     QTimer::singleShot(0, &w, [&w, files] {

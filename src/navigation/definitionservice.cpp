@@ -2,6 +2,7 @@
 
 #include "completioncontexthelper.h"
 #include "completiontypes.h"
+#include "semanticindexsnapshot.h"
 #include "symboltaxonomy.h"
 
 #include <limits>
@@ -175,11 +176,10 @@ DefinitionResult DefinitionService::resolveExactDeclarationDefinition(
 
     const int oneBasedColumn = query.cursorColumn + 1;
     int bestPriority = std::numeric_limits<int>::max();
+    const auto snapshot = semanticIndex()->snapshot();
+    result.inspectedCandidateCount = snapshot ? snapshot->symbolRecordCount(query.fileName) : 0;
     for (const SemanticSymbolRecord& record :
-         semanticIndex()->getSymbolRecords(query.fileName)) {
-        ++result.inspectedCandidateCount;
-        if (record.name != query.symbolName)
-            continue;
+         semanticIndex()->getSymbolRecordsByName(query.symbolName, query.fileName)) {
         ++result.matchingNameCandidateCount;
         const SymbolTaxonomy::SemanticMetadata metadata =
             semanticMetadataForSymbolRecord(record);
@@ -221,10 +221,9 @@ DefinitionResult DefinitionService::resolveInstancePinDefinition(
 
     const int oneBasedColumn = query.cursorColumn + 1;
     const QList<SemanticSymbolRecord> candidates =
-        semanticIndex()->getSymbolRecords(query.fileName);
+        semanticIndex()->getSymbolRecordsByName(query.symbolName, query.fileName);
     for (const SemanticSymbolRecord& record : candidates) {
-        if (record.name != query.symbolName
-            || record.collectorKind != SymbolTaxonomy::CollectorKind::InstPin
+        if (record.collectorKind != SymbolTaxonomy::CollectorKind::InstPin
             || record.location.startLine != query.cursorLine) {
             continue;
         }

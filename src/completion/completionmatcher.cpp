@@ -1,146 +1,62 @@
 #include "completionmatcher.h"
 
-#include <Qt>
+namespace {
+bool matchSubsequence(const QString& text, const QString& lowerText,
+                      const QString& lowerQuery, int* score = nullptr)
+{
+    qsizetype matched = 0;
+    qsizetype previous = -1;
+    int bonus = 0;
+    const auto limit = qMin(text.size(), lowerText.size());
+    for (qsizetype pos = 0; pos < limit && matched < lowerQuery.size(); ++pos) {
+        if (lowerText.at(pos) != lowerQuery.at(matched))
+            continue;
+        if (score) {
+            if (pos == 0 || lowerText.at(pos - 1) == QLatin1Char('_')
+                         || lowerText.at(pos - 1) == QLatin1Char(' '))
+                bonus += 50;
+            if (pos > 0 && text.at(pos - 1).isLower() && text.at(pos).isUpper())
+                bonus += 50;
+            if (previous >= 0 && pos == previous + 1)
+                bonus += 10;
+            previous = pos;
+        }
+        ++matched;
+    }
+    if (matched != lowerQuery.size())
+        return false;
+    if (score)
+        *score = 500 - text.size() + bonus;
+    return true;
+}
+}
 
-bool CompletionMatcher::matchesAbbreviation(
-    const QString& text,
-    const QString& abbreviation)
+bool CompletionMatcher::matchesAbbreviation(const QString& text, const QString& abbreviation)
 {
     if (abbreviation.isEmpty() || text.isEmpty())
         return false;
-
-    if (text.toLower().startsWith(abbreviation.toLower()))
-        return true;
-
-    return isValidContextAbbreviationMatch(text, abbreviation);
+    const auto lowerText = text.toLower();
+    const auto lowerQuery = abbreviation.toLower();
+    return lowerText.startsWith(lowerQuery)
+        || (abbreviation.size() <= text.size() && matchSubsequence(text, lowerText, lowerQuery));
 }
 
-int CompletionMatcher::calculateContextMatchScore(
-    const QString& text,
-    const QString& abbreviation)
+int CompletionMatcher::completionItemScore(const QString& text, const QString& prefix)
 {
-    if (abbreviation.isEmpty() || text.isEmpty())
+    if (prefix.isEmpty())
+        return 100;
+    if (text.isEmpty())
         return 0;
-
-    const QString lowerText = text.toLower();
-    const QString lowerAbbreviation = abbreviation.toLower();
-
-    if (lowerText == lowerAbbreviation)
+    const auto lowerText = text.toLower();
+    const auto lowerQuery = prefix.toLower();
+    if (lowerText == lowerQuery)
         return 1000;
-    if (lowerText.startsWith(lowerAbbreviation))
-        return 800 + (100 - abbreviation.length());
-    if (lowerText.contains(lowerAbbreviation))
-        return 400 + (100 - text.length());
-    if (!isValidContextAbbreviationMatch(text, abbreviation))
-        return 0;
-
-    const QList<int> positions = abbreviationPositions(text, abbreviation);
-    int score = 500;
-    int wordBoundaryMatches = 0;
-    for (int position : positions) {
-        if (position == 0
-            || lowerText.at(position - 1) == QLatin1Char('_')
-            || lowerText.at(position - 1) == QLatin1Char(' ')) {
-            ++wordBoundaryMatches;
-        }
-        if (position > 0 && position < lowerText.length()) {
-            const QChar previous = text.at(position - 1);
-            const QChar current = text.at(position);
-            if (previous.isLower() && current.isUpper())
-                ++wordBoundaryMatches;
-        }
-    }
-
-    score += wordBoundaryMatches * 50;
-    score -= text.length();
-    for (int i = 1; i < positions.size(); ++i) {
-        if (positions.at(i) == positions.at(i - 1) + 1)
-            score += 10;
-    }
+    if (lowerText.startsWith(lowerQuery))
+        return 800 + (100 - prefix.size());
+    if (lowerText.contains(lowerQuery))
+        return 400 + (100 - text.size());
+    int score = 0;
+    if (prefix.size() <= text.size())
+        matchSubsequence(text, lowerText, lowerQuery, &score);
     return score;
-}
-
-int CompletionMatcher::completionItemScore(
-    const QString& text,
-    const QString& prefix)
-{
-    return prefix.isEmpty() ? 100 : calculateContextMatchScore(text, prefix);
-}
-
-QList<int> CompletionMatcher::abbreviationPositions(
-    const QString& text,
-    const QString& abbreviation)
-{
-    QList<int> positions;
-    if (!isValidContextAbbreviationMatch(text, abbreviation))
-        return positions;
-
-    const QString lowerText = text.toLower();
-    const QString lowerAbbreviation = abbreviation.toLower();
-    int textPosition = 0;
-    int abbreviationPosition = 0;
-    while (abbreviationPosition < lowerAbbreviation.length()
-           && textPosition < lowerText.length()) {
-        if (lowerAbbreviation.at(abbreviationPosition)
-            == lowerText.at(textPosition)) {
-            positions.append(textPosition);
-            ++abbreviationPosition;
-        } else {
-            bool separator = text.at(textPosition) == QLatin1Char('_')
-                || text.at(textPosition) == QLatin1Char(' ');
-            if (textPosition > 0) {
-                const QChar previous = text.at(textPosition - 1);
-                const QChar current = text.at(textPosition);
-                if (previous.isLower() && current.isUpper())
-                    separator = true;
-            }
-            if (separator && textPosition + 1 < text.length()
-                && lowerAbbreviation.at(abbreviationPosition)
-                    == lowerText.at(textPosition + 1)) {
-                ++textPosition;
-                continue;
-            }
-        }
-        ++textPosition;
-    }
-    return positions;
-}
-
-bool CompletionMatcher::isValidContextAbbreviationMatch(
-    const QString& text,
-    const QString& abbreviation)
-{
-    if (abbreviation.length() > text.length())
-        return false;
-
-    const QString lowerText = text.toLower();
-    const QString lowerAbbreviation = abbreviation.toLower();
-    int textPosition = 0;
-    int abbreviationPosition = 0;
-    while (abbreviationPosition < lowerAbbreviation.length()
-           && textPosition < text.length()) {
-        const QChar abbreviationChar = lowerAbbreviation.at(abbreviationPosition);
-        const QChar textChar = lowerText.at(textPosition);
-        if (abbreviationChar == textChar) {
-            ++abbreviationPosition;
-            ++textPosition;
-            continue;
-        }
-
-        bool separator = text.at(textPosition) == QLatin1Char('_')
-            || text.at(textPosition) == QLatin1Char(' ');
-        if (textPosition > 0) {
-            const QChar previous = text.at(textPosition - 1);
-            const QChar current = text.at(textPosition);
-            if (previous.isLower() && current.isUpper())
-                separator = true;
-        }
-        if (separator && textPosition + 1 < text.length()
-            && abbreviationChar == lowerText.at(textPosition + 1)) {
-            ++textPosition;
-            continue;
-        }
-        ++textPosition;
-    }
-    return abbreviationPosition == lowerAbbreviation.length();
 }
