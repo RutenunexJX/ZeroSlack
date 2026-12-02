@@ -1,4 +1,5 @@
 #include "semanticsourceremap.h"
+#include "fsmprocedure.h"
 
 #include "semanticindexsnapshot.h"
 #include "semanticdependencygraph.h"
@@ -291,8 +292,21 @@ std::shared_ptr<const SemanticIndexSnapshot> SemanticSourceRemapper::remapCompat
     const TextLineIndex newLineIndex(newText);
     remapFacts(facts, fileMatcher, newLineIndex, positionMap, documentRevision);
     const SemanticPresentationRemap presentations(normalizedRemapPath(fileName), positionMap);
+    const auto remapProcedure = [&](const std::shared_ptr<const FsmProcedure::Model>& model)
+        -> std::shared_ptr<const FsmProcedure::Model> {
+        if (!model) return {};
+        std::shared_ptr<FsmProcedure::Model> updated;
+        for (qsizetype i = 0; i < model->writes.size(); ++i) {
+            auto source = model->writes.at(i).source;
+            if (!remapSourceRange(&source, fileMatcher, oldLineIndex, newLineIndex, positionMap)) continue;
+            if (!updated) updated = std::make_shared<FsmProcedure::Model>(*model);
+            updated->writes[i].source = std::move(source);
+        }
+        return updated ? updated : model;
+    };
     QList<SemanticSymbolRecord> records = snapshot->getSymbolRecords(fileName);
     for (SemanticSymbolRecord& record : records) {
+        record.fsmProcedure = remapProcedure(record.fsmProcedure);
         if (presentations.referencesMovedAnchor(record.presentation)) presentations.apply(record.presentation);
         remapStableKey(&record.stableKey, fileMatcher, positionMap);
         remapStableKey(&record.owner.stableKey, fileMatcher, positionMap);
@@ -380,6 +394,11 @@ std::shared_ptr<const SemanticIndexSnapshot> SemanticSourceRemapper::remapCompat
         auto other = result.getSymbolRecords(owner);
         bool changed = false;
         for (qsizetype i = 0; i < other.size(); ++i) {
+            auto procedure = remapProcedure(other.at(i).fsmProcedure);
+            if (procedure != other.at(i).fsmProcedure) {
+                other[i].fsmProcedure = std::move(procedure);
+                changed = true;
+            }
             if (presentations.referencesMovedAnchor(other.at(i).presentation)) {
                 presentations.apply(other[i].presentation);
                 changed = true;

@@ -1,4 +1,165 @@
 // Included by the existing semantic pipeline contract executable.
+void compiledFsmBranches(const QString& root)
+{
+    const QString main = root + "/macro_fsm.sv";
+    const QString header = root + "/inc/entry.svh";
+    const QString prefix = QString::fromUtf8("    /*🡒*/ ");
+    const QString fast = prefix + "if (`TAKE) ns = RUN;";
+    const QString slow = prefix + "if (halt) ns = ERR;";
+    const QString source = QStringLiteral(
+        "module macro_fsm(input logic clk, rst_n, go, halt);\n"
+        "typedef enum logic [1:0] {IDLE,RUN,ERR} state_t; state_t cs, ns;\n"
+        "always_ff @(posedge clk or negedge rst_n) if (!rst_n) cs <= IDLE; else cs <= ns;\n"
+        "always_comb begin ns = cs; case(cs)\n"
+        "IDLE: begin\n`include \"entry.svh\"\nend\n"
+        "RUN: if(halt) ns = IDLE;\nERR: if(go) ns = IDLE;\nendcase end\nendmodule\n");
+    expect("cross-file FSM inputs created", write(main,source)
+        && write(header, "`ifdef FAST\r\n"+fast+"\r\n`else\r\n"+slow+"\r\n`endif\r\n"));
+    ProjectSnapshot project;
+    project.workspaceRoot = root;
+    project.systemVerilogFiles = project.allFiles = {main};
+    project.includeDirs = {QFileInfo(header).absolutePath()};
+    FsmGraphQuery query;
+    query.fileName = main;
+    query.moduleName = "macro_fsm";
+    const auto matches = [&](const std::shared_ptr<const SemanticIndexSnapshot>& snapshot,
+                             bool fastMode, const QString& file, int line, int column) {
+        if (!snapshot) return false;
+        FsmGraphService graphs(SemanticSnapshotToken{snapshot});
+        const auto report = graphs.buildFsmGraph(query);
+        if (!report.found || report.graphs.size() != 1) return false;
+        const auto& graph = report.graphs.first();
+        if (graph.initialStateDisplayName != "IDLE" || graph.stateRegisterDisplayName != "cs"
+            || graph.nextStateSignalDisplayName != "ns") return false;
+        int outgoing = 0;
+        for (const auto& edge : graph.transitionRows) {
+            if (edge.fromStateDisplayName != "IDLE") continue;
+            ++outgoing;
+            if (edge.toStateDisplayName != (fastMode ? "RUN" : "ERR")
+                || edge.conditionDisplayName != (fastMode ? "go" : "halt")
+                || QFileInfo(edge.codeLink.fileName) != QFileInfo(file)
+                || edge.codeLink.line != line || edge.codeLink.column != column) return false;
+        }
+        return outgoing == 1;
+    };
+    for (bool fastMode : {true, false}) {
+        project.defines.clear();
+        if (fastMode) project.defines = {{"FAST","1"},{"TAKE","go"}};
+        SemanticAnalysisRequest request;
+        request.generation = fastMode ? 1 : 2;
+        request.project = project;
+        request.reason = SemanticAnalysisReason::WorkspaceOpen;
+        request.changedFiles = {main};
+        const int line = fastMode ? 2 : 4;
+        const int column = (fastMode ? fast : slow).indexOf("ns =") + 1;
+        if (!fastMode) expect("changing project defines invalidates previous FSM cache",
+                              !SemanticWorkspaceCache::restore(request,{}));
+        const auto cold = IncrementalSemanticAnalysisWorker::analyze(request, {}, {}, {});
+        expect("compiled FSM selects the configured header and editor UTF-16 column",
+               matches(cold.preparedSnapshot, fastMode, header, line, column));
+        PublishedWorkspaceSemanticState state;
+        state.project = project;
+        state.policy = request.runtimePolicy;
+        state.snapshot = cold.preparedSnapshot;
+        state.input = cold.input;
+        state.facts = cold.preparedEffectiveFactsState;
+        state.dependencyGraph = cold.dependencyGraph;
+        expect("compiled FSM writes to the workspace cache", SemanticWorkspaceCache::store(state,{}));
+        const auto reopened = SemanticWorkspaceCache::restore(request,{});
+        expect("cached FSM restores the same selected branch and physical anchor without Slang",
+               reopened && reopened->persistentCacheHit && !reopened->slangInvoked
+               && matches(reopened->preparedSnapshot, fastMode, header, line, column));
+    }
+    QString plain = source;
+    plain.replace("`include \"entry.svh\"", slow);
+    write(main, plain);
+    SlangManager compiler;
+    const auto records = compiler.extractWorkspaceSymbolRecords({main});
+    const auto snapshot = std::make_shared<const SemanticIndexSnapshot>(
+        SemanticIndexSnapshot::fromSymbolRecords(records,{},{},{{main,plain}}));
+    const int line = plain.left(plain.indexOf(slow)).count('\n') + 1;
+    const int column = slow.indexOf("ns =") + 1;
+    expect("original FSM snapshot retains physical anchors", matches(snapshot,false,main,line,column));
+    // Clock/reset proofs can require a full compile. A projection containing
+    // only the graph declarations is also eligible for the trivia remapper.
+    auto graphRecords = records;
+    graphRecords.removeIf([](const auto& symbol) { return symbol.name == "clk" || symbol.name == "rst_n"; });
+    const auto projection = std::make_shared<const SemanticIndexSnapshot>(
+        SemanticIndexSnapshot::fromSymbolRecords(graphRecords,{},{},{{main,plain}}));
+    const auto shifted = SemanticSourceRemapper::remapSnapshot(projection,main,plain,"\n"+plain,{0,0,1});
+    expect("trivia remapping moves graph anchors and preserves its input snapshot",
+           matches(shifted,false,main,line+1,column) && matches(projection,false,main,line,column));
+    SemanticAnalysisRequest edit;
+    edit.generation = 3;
+    edit.project = project;
+    edit.sourceOverrides.insert(main,"\n"+plain);
+    edit.changedFiles = {main};
+    edit.triggerFile = main;
+    const auto edited = IncrementalSemanticAnalysisWorker::analyze(edit, {}, {}, {});
+    expect("compiled unsaved edit locates the shifted assignment",
+           matches(edited.preparedSnapshot,false,main,line+1,column));
+}
+
+void cachedGenerateInstances(const QString& root)
+{
+    const QString file = root + "/instances.sv";
+    const QString source = QStringLiteral(
+        "module leaf #(parameter bit FAST=0)(input logic clk,rst,go);\n"
+        "typedef enum logic [1:0] {IDLE,RUN,ERR} state_t; state_t cs,ns;\n"
+        "always_ff @(posedge clk) if (rst) cs <= IDLE; else cs <= ns;\n"
+        "if (FAST) begin : fast\n"
+        "  always_comb begin ns=cs; if (cs != IDLE) ns=IDLE; else if (go) ns=RUN; end\n"
+        "end else begin : slow\n"
+        "  always_comb begin ns=cs; if (IDLE !== cs) ns=IDLE; else if (go) ns=ERR; end\n"
+        "end\nendmodule\n"
+        "module top(input logic clk,rst,go); leaf #(0) a(.*); leaf #(1) b(.*); endmodule\n");
+    expect("generate cache inputs created",write(file,source));
+    SemanticAnalysisRequest request;
+    request.project.workspaceRoot = root;
+    request.project.systemVerilogFiles = request.project.allFiles = {file};
+    request.reason = SemanticAnalysisReason::WorkspaceOpen;
+    request.generation = 1;
+    const auto cold = IncrementalSemanticAnalysisWorker::analyze(request,{}, {}, {});
+    const auto correct = [&](const std::shared_ptr<const SemanticIndexSnapshot>& snapshot) {
+        if (!snapshot) return false;
+        FsmGraphService graphs(SemanticSnapshotToken{snapshot});
+        FsmGraphQuery query;
+        query.fileName = file;
+        query.moduleName = "leaf";
+        if (graphs.buildFsmGraph(query).notFoundReason != FsmGraphNotFoundReason::GenerateConfigurationUnavailable)
+            return false;
+        for (const bool fast : {false,true}) {
+            query.instancePath = fast ? "top.b" : "top.a";
+            const auto report = graphs.buildFsmGraph(query);
+            if (!report.found || report.graphs.size() != 1) return false;
+            const auto& graph = report.graphs.first();
+            if (graph.initialStateDisplayName != "IDLE") return false;
+            int exits = 0;
+            for (const auto& edge : graph.transitionRows) {
+                if (edge.fromStateDisplayName != "IDLE") continue;
+                ++exits;
+                if (edge.conditionDisplayName != "go" || edge.toStateDisplayName != (fast ? "RUN" : "ERR")
+                    || edge.codeLink.line != (fast ? 5 : 7) || QFileInfo(edge.codeLink.fileName) != QFileInfo(file))
+                    return false;
+            }
+            if (exits != 1) return false;
+        }
+        return true;
+    };
+    expect("distinct elaborated instances select their own inequality, target and assignment",correct(cold.preparedSnapshot));
+    PublishedWorkspaceSemanticState state;
+    state.project = request.project;
+    state.policy = request.runtimePolicy;
+    state.snapshot = cold.preparedSnapshot;
+    state.input = cold.input;
+    state.facts = cold.preparedEffectiveFactsState;
+    state.dependencyGraph = cold.dependencyGraph;
+    expect("generated process selections persist to the workspace cache",SemanticWorkspaceCache::store(state,{}));
+    const auto reopened = SemanticWorkspaceCache::restore(request,{});
+    expect("cache hit preserves instance choices and comparison polarity without compilation",
+           reopened && reopened->persistentCacheHit && !reopened->slangInvoked && correct(reopened->preparedSnapshot));
+}
+
 ProjectSnapshot persistentProject(const QString& root, bool create)
 {
     ProjectSnapshot project;

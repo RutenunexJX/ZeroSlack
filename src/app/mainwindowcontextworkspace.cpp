@@ -511,6 +511,9 @@ bool MainWindow::beginLiveInsightTargetPick(
             input.fileName = fileName;
             input.moduleName = moduleName;
             input.signalName = candidate.name;
+            input.instancePath = context.instancePath;
+            input.rootIdentity = context.rootIdentity;
+            input.configurationIdentity = context.configurationIdentity;
             const auto key = liveInsightGraphRequestKey(input, context.workspaceId,
                 context.documentId, context.documentRevision);
             const QPointer<QObject> operation(new QObject(sourceEditor));
@@ -522,11 +525,14 @@ bool MainWindow::beginLiveInsightTargetPick(
                 operation->deleteLater();
                 reply(accepted, reason);
             };
-            const auto contextCurrent = [this, sourceEditor, key] {
+            const auto contextCurrent = [this, sourceEditor, key, context] {
                 const auto current = activeLiveInsightToolContext(false);
                 return sourceEditor && tabManager && tabManager->contextEditor() == sourceEditor
                     && current.workspaceId == key.workspaceId && current.documentId == key.documentId
                     && current.documentRevision == key.documentRevision
+                    && current.instancePath == context.instancePath
+                    && current.rootIdentity == context.rootIdentity
+                    && current.configurationIdentity == context.configurationIdentity
                     && current.semanticRevision == key.semanticRevision;
             };
             const auto consume = [finish, contextCurrent, generation, key, candidate](
@@ -588,14 +594,20 @@ bool MainWindow::beginLiveInsightTargetPick(
     // Kernel, Hotspot and Module have no second stage of their own: the
     // syntax and taxonomy filter is the whole test for them today.
 
-    auto handler = [this, kind, moduleName, picked = std::move(picked)](
+    auto handler = [this, kind, context, picked = std::move(picked)](
                        const EditorInsightTargetCandidate& candidate) {
         LiveInsightsContextView::TargetCandidate target;
+        if (kind == LiveInsightKind::State) {
+            target.fileName = context.fileName;
+            target.instancePath = context.instancePath;
+            target.rootIdentity = context.rootIdentity;
+            target.configurationIdentity = context.configurationIdentity;
+        }
         switch (kind) {
         case LiveInsightKind::Kernel:
         case LiveInsightKind::Hotspot:
         case LiveInsightKind::State:
-            target.moduleName = moduleName;
+            target.moduleName = context.moduleName;
             target.signalName = candidate.name;
             target.signalAccessPath = candidate.name;
             target.label = candidate.name;
@@ -864,6 +876,11 @@ void MainWindow::openLiveInsightFullView(
         context.moduleName = target.value(QStringLiteral("moduleName")).toString();
         context.signalName = target.value(QStringLiteral("signalName")).toString();
         context.signalAccessPath = target.value(QStringLiteral("signalAccessPath")).toString();
+        if (kind == LiveInsightKind::State) {
+            context.instancePath = target.value(QStringLiteral("instancePath")).toString();
+            context.rootIdentity = target.value(QStringLiteral("rootIdentity")).toString();
+            context.configurationIdentity = target.value(QStringLiteral("configurationIdentity")).toString();
+        }
     }
     if(kind==LiveInsightKind::Module){openLiveInsightFromSourceAction(kind,context.moduleName,context.fileName,context.moduleName,{});return;}
     if ((kind == LiveInsightKind::Hotspot || kind==LiveInsightKind::Kernel) && hotspotPanel) {

@@ -264,6 +264,11 @@ RtlInsightsPanelCoordinator::RtlInsightsPanelCoordinator(QWidget* parent)
                 viewState->insightsGraphView->mapToScene(viewPoint));
         });
 
+    viewState->insightsGraphView->setClickHandler([this](const QPoint& position) {
+        const auto point = viewState->insightsGraphView->mapToScene(position);
+        return graphController->navigateSelectedTransitionAt(point);
+    });
+
     viewState->insightsGraphPanel = new QWidget(panel);
     viewState->insightsGraphPanel->setObjectName(QStringLiteral("rtlInsightsGraphPanel"));
     auto* graphPanelLayout = new QVBoxLayout(viewState->insightsGraphPanel);
@@ -361,12 +366,13 @@ RtlInsightsPanelCoordinator::RtlInsightsPanelCoordinator(QWidget* parent)
         + viewState->graphInspector->header()->sizeHint().height()
         + viewState->graphInspector->horizontalScrollBar()->sizeHint().height() + 4);
 
-    auto* graphBodySplitter = new CompactResponsiveSplitter(42 * panel->fontMetrics().averageCharWidth(), panel);
+    const int graphLine = viewState->insightsGraphView->fontMetrics().height();
+    const int horizontalWidth = 24 * graphLine + inspectorPanel->minimumSizeHint().width();
+    auto* graphBodySplitter = new CompactResponsiveSplitter(horizontalWidth, panel);
     graphBodySplitter->setObjectName(QStringLiteral("rtlGraphBodySplitter"));
     graphBodySplitter->addWidget(viewState->insightsGraphView);
     graphBodySplitter->addWidget(inspectorPanel);
     const int graphFrame = 2 * viewState->insightsGraphView->frameWidth();
-    const int graphLine = viewState->insightsGraphView->fontMetrics().height();
     viewState->insightsGraphView->setMinimumSize(6 * graphLine + graphFrame,
         4 * graphLine + graphFrame + 4);
     graphBodySplitter->setStretchFactor(0, 1);
@@ -726,6 +732,11 @@ void RtlInsightsPanelCoordinator::showModuleBlockDiagram()
 void RtlInsightsPanelCoordinator::focusFit()
 {
     graphController->focusFit();
+}
+
+void RtlInsightsPanelCoordinator::fitInitialView()
+{
+    graphController->fitInitialView();
 }
 
 void RtlInsightsPanelCoordinator::focusZoomIn()

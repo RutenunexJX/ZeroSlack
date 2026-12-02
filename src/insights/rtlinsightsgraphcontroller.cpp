@@ -364,6 +364,14 @@ bool RtlInsightsGraphController::navigateItem(
     return sceneMapper->navigateItem(item);
 }
 
+bool RtlInsightsGraphController::navigateSelectedTransitionAt(const QPointF& point)
+{
+    auto* item = sceneMapper->itemAtScenePoint(point);
+    return item && item->isSelected()
+        && item->data(kGraphKindRole).toString() == QStringLiteral("transition")
+        && sceneMapper->navigateItem(item);
+}
+
 bool RtlInsightsGraphController::navigateSelectedItem()
 {
     return sceneMapper->navigateSelectedItem();
@@ -432,6 +440,30 @@ void RtlInsightsGraphController::
         mode);
 }
 
+
+void RtlInsightsGraphController::fitInitialView()
+{
+    if (state.currentGraphMode != QStringLiteral("fsm")
+        && state.currentGraphMode != QStringLiteral("state-transition")) {
+        focusFit();
+        return;
+    }
+    auto* view = state.insightsGraphView;
+    if (!view || !view->scene() || state.lastGraphFitRect.isEmpty()) return;
+    const QRectF content = view->scene()->itemsBoundingRect().adjusted(-8, -8, 8, 8);
+    view->fitRect(content, Qt::KeepAspectRatio, kFsmMinimumReadingScale);
+    if (view->currentZoom() > kFsmMinimumReadingScale) return;
+    // Frame the initial state when a larger diagram extends beyond the dock.
+    QPointF center = content.center();
+    const QSizeF extent = view->mapToScene(view->viewport()->rect()).boundingRect().size();
+    if (extent.width() < content.width() * 0.8)
+        center.setX(qBound(content.left() + extent.width() / 2, state.initialStateCenter.x(),
+                           content.right() - extent.width() / 2));
+    if (extent.height() < content.height())
+        center.setY(qBound(content.top() + extent.height() / 2, state.initialStateCenter.y(),
+                           content.bottom() - extent.height() / 2));
+    view->centerOn(center);
+}
 
 void RtlInsightsGraphController::focusFit()
 {

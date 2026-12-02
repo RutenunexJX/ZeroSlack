@@ -189,7 +189,8 @@ InsightViewBuildResult StateTransitionInsightViewPlugin::build(
 {
     LiveInsightGraphInput input;
     input.mode = context.signalName.isEmpty() ? LiveInsightGraphMode::Fsm : LiveInsightGraphMode::StateTransition;
-    input.semantic = SemanticIndex::getInstance()->snapshotToken();
+    input.semantic = context.semantic.isValid() ? context.semantic : SemanticIndex::getInstance()->snapshotToken();
+    input.instancePath = context.instancePath;
     input.fileName = context.fileName;
     input.moduleName = context.moduleName;
     input.signalName = context.signalName;

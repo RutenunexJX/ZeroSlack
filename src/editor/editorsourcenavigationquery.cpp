@@ -8,12 +8,13 @@
 
 namespace {
 StateTransitionTriggerReport stateTransitionTriggerForContext(
-    const SourceSymbolActionContext& actionContext)
+    const SourceSymbolActionContext& actionContext, const EditorSemanticContext& context)
 {
     StateTransitionTriggerQuery query;
     query.symbolName = actionContext.symbolName;
     query.fileName = actionContext.fileName;
     query.moduleName = actionContext.moduleName;
+    query.instancePath = context.hierarchyInstance.instancePath;
     return StateTransitionTriggerService::getInstance()
         ->triggerForSymbol(query);
 }
@@ -121,7 +122,7 @@ QString actionUnavailableReason(
             "Signal Usage Hotspot requires a signal, port, enum variable, or struct member");
     case SourceSymbolAction::ShowStateTransitionGraph: {
         const StateTransitionTriggerReport trigger =
-            stateTransitionTriggerForContext(actionContext);
+            stateTransitionTriggerForContext(actionContext,context);
         return trigger.reasonDisplayName.isEmpty()
             ? QStringLiteral("State transition graph unavailable")
             : trigger.reasonDisplayName;
@@ -186,7 +187,7 @@ EditorSourceNavigationQuery::sourceSymbolContextMenuState(
         && moduleBlockDiagramAvailableForContext(actionContext);
     const StateTransitionTriggerReport stateTransitionTrigger =
         actionContext.available && !moduleBlockAvailable
-            ? stateTransitionTriggerForContext(actionContext)
+            ? stateTransitionTriggerForContext(actionContext,context)
             : StateTransitionTriggerReport();
     const bool signalUsageHotspotAvailable =
         signalUsageHotspotAvailableForContext(actionContext);
@@ -248,7 +249,7 @@ EditorSourceNavigationQuery::sourceSymbolActionRequestState(
         return state;
     }
     if (action == SourceSymbolAction::ShowStateTransitionGraph
-        && !stateTransitionTriggerForContext(actionContext).available) {
+        && !stateTransitionTriggerForContext(actionContext,context).available) {
         state.unavailableReason =
             actionUnavailableReason(action, actionContext, context);
         return state;

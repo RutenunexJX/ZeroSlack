@@ -1623,6 +1623,10 @@ if(BUILD_TESTING)
     )
     target_link_libraries(fsm_ui_snapshot_test PRIVATE zeroslack_core)
 
+    add_executable(fsm_graph_review experiments/fsm/graphreview.cpp scripts/managed_test_profile.cpp)
+    target_include_directories(fsm_graph_review PRIVATE test_sv)
+    target_link_libraries(fsm_graph_review PRIVATE zeroslack_core Qt6::Test)
+
     add_executable(gui_smoke_test test_sv/gui_smoke_test.cpp)
     target_link_libraries(gui_smoke_test PRIVATE zeroslack_core Qt6::Test)
     option(ZEROSLACK_SELF_CONTAINED_FIXTURES "Exclude local fixture identifiers from bounded GUI tests" OFF)

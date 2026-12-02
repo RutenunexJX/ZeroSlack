@@ -662,6 +662,9 @@ void RtlInsightsPresenter::requestGraph(LiveInsightGraphMode mode)
     input.fileName = state.currentFileName;
     input.moduleName = state.currentModuleName;
     input.signalName = state.currentSignalName;
+    input.instancePath = reportContext.instancePath;
+    input.rootIdentity = reportContext.rootIdentity;
+    input.configurationIdentity = reportContext.configurationIdentity;
     const auto key = liveInsightGraphRequestKey(input, reportContext.workspaceId,
         reportContext.fileName == input.fileName ? reportContext.documentId : input.fileName,
         reportContext.fileName == input.fileName

@@ -30,8 +30,7 @@ QString stateTransitionNotFoundReasonDisplayName(
 bool graphMatchesTrigger(const FsmGraph& graph, const QString& symbolName)
 {
     return !symbolName.isEmpty()
-        && graph.nextStateSignalRecord.isValid()
-        && graph.nextStateSignalRecord.name == symbolName;
+        && (graph.stateRegisterRecord.name == symbolName || graph.nextStateSignalRecord.name == symbolName);
 }
 }
 
@@ -71,6 +70,7 @@ StateTransitionGraphService::buildStateTransitionGraph(
     fsmQuery.isCancelled = query.isCancelled;
     fsmQuery.fileName = query.fileName;
     fsmQuery.moduleName = query.moduleName;
+    fsmQuery.instancePath = query.instancePath;
     const FsmGraphReport fsmReport = fsmGraphService.buildFsmGraph(fsmQuery);
 
     StateTransitionTriggerQuery triggerQuery;
@@ -78,6 +78,7 @@ StateTransitionGraphService::buildStateTransitionGraph(
     triggerQuery.symbolName = query.symbolName;
     triggerQuery.fileName = query.fileName;
     triggerQuery.moduleName = query.moduleName;
+    triggerQuery.instancePath = query.instancePath;
     report.trigger = triggerService()->triggerForSymbol(triggerQuery, &fsmReport);
     if (!report.trigger.available) {
         report.notFoundReason =
@@ -104,7 +105,7 @@ StateTransitionGraphService::buildStateTransitionGraph(
         report.found = true;
         report.notFoundReason = StateTransitionGraphNotFoundReason::None;
         report.graph = graph;
-        report.selectedSignalDisplayName = graph.nextStateSignalDisplayName;
+        report.selectedSignalDisplayName = report.trigger.symbolName;
         report.moduleDisplayName = graph.moduleDisplayName;
         report.stateCount = graph.stateCount;
         report.transitionCount = graph.transitionCount;

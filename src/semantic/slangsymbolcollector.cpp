@@ -1,4 +1,5 @@
 #include "slangsymbolcollector.h"
+#include "fsmprocedure.h"
 #include "slangsymbolpresentation.h"
 #include "slangsymbolcollectorhelpers.h"
 #include "slangsignalroles.h"
@@ -177,6 +178,7 @@ void collectNativeRecords(slang::ast::Compilation& compilation,
         }
     } sourcePositionCacheReset;
     const slang::ast::RootSymbol& root = compilation.getRoot();
+    const auto fsmProcedures = FsmProcedure::collect(compilation,isCancelled);
 
     // (1) Module / interface / program definitions. root.visit() walks the elaborated instance
     //     tree, NOT definitions, so definitions must be emitted explicitly here - one entry per
@@ -200,6 +202,7 @@ void collectNativeRecords(slang::ast::Compilation& compilation,
             applyCollectorKind(&record, CollectorKind::Module);
         else
             continue;
+        record.fsmProcedure = fsmProcedures.value(def);
         record.owner.name.clear();
         outList.append(record);
     }

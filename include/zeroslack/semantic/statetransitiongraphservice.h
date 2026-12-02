@@ -15,6 +15,7 @@ struct StateTransitionGraphQuery {
     QString fileName;
     QString moduleName;
     std::function<bool()> isCancelled;
+    QString instancePath;
 };
 
 enum class StateTransitionGraphNotFoundReason {

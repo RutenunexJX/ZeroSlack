@@ -15,6 +15,7 @@ struct FsmGraphQuery {
     QString moduleName;
     QString fileName;
     std::function<bool()> isCancelled;
+    QString instancePath;
 };
 
 enum class FsmGraphNotFoundReason {
@@ -22,7 +23,8 @@ enum class FsmGraphNotFoundReason {
     EmptyModuleName,
     NoMatchingModule,
     UnsupportedSymbolKind,
-    NoFsmGraph
+    NoFsmGraph,
+    GenerateConfigurationUnavailable
 };
 
 struct FsmTransition {
@@ -34,6 +36,7 @@ struct FsmTransition {
     RtlInsightCodeLink codeLink;
     QString sectionDisplayName;
     QString detailDisplayName;
+    QString unresolvedTargetExpression;
 };
 
 struct FsmStateRow {
@@ -151,28 +154,6 @@ private:
         FsmGraphNotFoundReason* reason) const;
     QList<SemanticSymbolRecord> symbolsInModule(
         const SemanticSymbolRecord& moduleRecord) const;
-    QList<FsmTransition> parseTransitions(
-        const SemanticSymbolRecord& moduleRecord,
-        const SemanticSymbolRecord& stateRegister,
-        const SemanticSymbolRecord& nextStateSignal,
-        const QList<SemanticSymbolRecord>& states,
-        const std::function<bool()>& isCancelled) const;
-
-    static QString assignmentTarget(const QString& code);
-    static QList<QString> assignedStateValues(const QString& code,
-                                              const QSet<QString>& stateNames);
-    static QString transitionConditionForState(const QString& code,
-                                               const QString& pendingCondition,
-                                               const QString& stateName);
-    static void appendTransition(QList<FsmTransition>& transitions,
-                                 QSet<QString>& seenTransitions,
-                                 const QString& currentState,
-                                 const QString& toState,
-                                 const QString& assignmentTarget,
-                                 const QString& condition,
-                                 const QString& fileName,
-                                 int line);
-    static QString stripLineComment(const QString& line);
     static QList<FsmStateRow> stateRows(
         const QList<SemanticSymbolRecord>& states,
         const QList<FsmTransition>& transitions);

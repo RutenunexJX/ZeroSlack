@@ -4,6 +4,9 @@
 #include <Qt>
 #include <QtGlobal>
 
+inline constexpr int kFsmConditionFontPixels = 14;
+inline constexpr qreal kFsmMinimumReadingScale = 12.0 / kFsmConditionFontPixels;
+
 inline constexpr int kGraphKindRole = Qt::UserRole + 1200;
 inline constexpr int kGraphPrimaryRole = Qt::UserRole + 1201;
 inline constexpr int kGraphSecondaryRole = Qt::UserRole + 1202;

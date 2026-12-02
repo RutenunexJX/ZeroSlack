@@ -14,6 +14,7 @@ struct StateTransitionTriggerQuery {
     QString fileName;
     QString moduleName;
     std::function<bool()> isCancelled;
+    QString instancePath;
 };
 
 struct StateTransitionTriggerReport {

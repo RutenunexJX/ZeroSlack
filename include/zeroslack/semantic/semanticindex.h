@@ -18,6 +18,7 @@
 #include <utility>
 
 class SemanticIndexSnapshot;
+namespace FsmProcedure { struct Model; }
 class SemanticIndex;
 class SlangManager;
 class SmartRelationshipBuilder;
@@ -391,6 +392,8 @@ struct SemanticSymbolRecord {
     QString compilationUnitFileName;
     std::uint64_t compilationUnitSourceOrder = 0;
     std::uint64_t compilationUnitSourceOffset = 0;
+    // Owned by the defining module, from the same preprocessed tree as its symbols.
+    std::shared_ptr<const FsmProcedure::Model> fsmProcedure;
 
     bool isValid() const;
 };

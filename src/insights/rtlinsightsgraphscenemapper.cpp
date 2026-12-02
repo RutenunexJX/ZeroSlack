@@ -8,6 +8,7 @@
 #include "roundedicons.h"
 #include "rtlinsightsgraphcontroller.h"
 #include "rtlinsightsgraphconstants.h"
+#include <QTextDocument>
 #include "rtlinsightspanelviewstate.h"
 #include "statetransitiongraphservice.h"
 
@@ -650,15 +651,16 @@ public:
 
         if (!label.isEmpty()) {
             QFont labelFont = font;
-            labelFont.setPixelSize(12);
+            labelFont.setPixelSize(kFsmConditionFontPixels);
             labelFont.setWeight(labelBold ? QFont::DemiBold : QFont::Normal);
             auto* labelItem = new QGraphicsTextItem(label, this);
             labelTextItem = labelItem;
             labelItem->setAcceptedMouseButtons(Qt::NoButton);
             labelItem->setFont(labelFont);
+            labelItem->document()->setDocumentMargin(2.0);
             const qreal labelTextWidth = qBound<qreal>(
                 28.0,
-                QFontMetrics(labelFont).horizontalAdvance(label) + 12.0,
+                QFontMetrics(labelFont).horizontalAdvance(label) + 6.0,
                 220.0);
             labelItem->setTextWidth(labelTextWidth);
             labelItem->setDefaultTextColor(resolvedLabelColor);
@@ -674,6 +676,7 @@ public:
                 QColor labelFill = InsightVisualStyle::theme().canvasBackground;
                 labelFill.setAlpha(226);
                 labelBackgroundItem->setBrush(labelFill);
+                labelBackgroundItem->setFlag(QGraphicsItem::ItemStacksBehindParent);
                 labelBackgroundItem->setZValue(-1);
             }
             const QPointF labelCenter = presentation.hasLabelCenter
@@ -738,10 +741,11 @@ public:
 
     QPainterPath shape() const override
     {
-        QPainterPath result = QGraphicsPathItem::shape();
-        if (!labelHitRect.isNull())
-            result.addRoundedRect(labelHitRect, 5.0, 5.0);
-        return result;
+        const auto path = QGraphicsPathItem::shape();
+        if (labelHitRect.isNull()) return path;
+        QPainterPath label;
+        label.addRoundedRect(labelHitRect, 5.0, 5.0);
+        return path.united(label);
     }
 
 protected:
@@ -1323,6 +1327,12 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
 
     FsmLayoutOptions options;
     options.direction = FsmLayoutDirection::TopDown;
+    options.minNodeWidth = 2 * options.nodeHorizontalPadding
+        + QFontMetrics(titleMeasureFont).horizontalAdvance(QStringLiteral("initial"));
+    if (state.insightsGraphView->viewport()->width() < 28 * state.insightsGraphView->fontMetrics().height()) {
+        options.nodeSpacing = 36;
+        options.labelEdgeDistance = 16;
+    }
     options.textWidth = [titleMeasureFont](const QString& text) {
         return static_cast<qreal>(
             QFontMetrics(titleMeasureFont).horizontalAdvance(text));
@@ -1352,9 +1362,12 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
         outgoingNodes[fromCanonical].insert(toCanonical);
     }
     QSet<int> initialCanonicalIds;
+    state.initialStateCenter = layout.nodes.constFirst().rect.center();
     for (const FsmLayoutNode& node : layout.nodes) {
-        if (node.initialState)
+        if (node.initialState) {
+            if (initialCanonicalIds.isEmpty()) state.initialStateCenter = node.rect.center();
             initialCanonicalIds.insert(node.canonicalNodeId);
+        }
     }
     QSet<int> reachableCanonicalIds = initialCanonicalIds;
     QList<int> reachabilityQueue = initialCanonicalIds.values();
@@ -1411,7 +1424,7 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
         element.primary = edge.fromState;
         element.secondary = edge.toState;
         element.detail = edge.condition;
-        element.badge = edge.label;
+        element.badge = fsmTransitionConditionId(edge.transitionIndex);
         element.codeLink = edge.codeLink;
         applyCurrentSourceContext(element, state);
 
@@ -1435,8 +1448,8 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
             font,
             theme.graph.edge,
             0.0,
-            true,
             false,
+            true,
             theme.textPrimary,
             presentation);
         item->setThemeColorResolvers(
@@ -1450,7 +1463,7 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
         item->selectHandler = select;
         item->hoverHandler = hover;
         item->setLinkedToolTip(
-            wrappedFsmConditionToolTip(edge.label, edge.condition));
+            wrappedFsmConditionToolTip(element.badge, edge.condition));
         item->setData(kGraphFsmNodeIdRole, edge.transitionIndex);
         item->setData(kGraphEdgeFromNodeIdRole, edge.fromNodeId);
         item->setData(kGraphEdgeToNodeIdRole, edge.toNodeId);
@@ -1459,8 +1472,8 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
 
     for (const FsmLayoutNode& node : layout.nodes) {
         const bool initialState = node.initialState;
-        const bool terminalState =
-            outgoingCount.value(node.canonicalNodeId) == 0;
+        const bool terminalState = !node.implicitState
+            && outgoingCount.value(node.canonicalNodeId) == 0;
         const bool deadState = node.deadEndState;
         const bool unreachableState = !initialCanonicalIds.isEmpty()
             && !reachableCanonicalIds.contains(node.canonicalNodeId);
@@ -1544,7 +1557,7 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
 
     state.insightsGraphScene->setSceneRect(layout.sceneBounds);
     state.lastGraphFitRect = layout.sceneBounds;
-    state.insightsGraphView->fitRect(state.lastGraphFitRect, Qt::KeepAspectRatio);
+    controller.fitInitialView();
     populateFsmTransitionsTable(graph);
     applySearchHighlight();
     restoreGraphRefreshPresentation(state, presentation);

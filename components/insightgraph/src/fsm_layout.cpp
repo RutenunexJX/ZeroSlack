@@ -59,6 +59,17 @@ QString conditionId(int transitionIndex)
     return QStringLiteral("C%1").arg(transitionIndex);
 }
 
+QString conditionLabel(const QString& condition)
+{
+    const auto text = condition.simplified();
+    if (text.isEmpty() || text == QStringLiteral("unconditional")) return QStringLiteral("always");
+    constexpr qsizetype limit = 26;
+    if (text.size() <= limit) return text;
+    const auto split = text.lastIndexOf(QStringLiteral(" && "), limit - 2);
+    if (split > 0) return text.left(split) + QStringLiteral(" …");
+    return text.left(limit - 1).trimmed() + QChar(0x2026);
+}
+
 qreal itemWidth(const WorkVertex& vertex, const FsmLayoutOptions& options)
 {
     if (vertex.width > 0.0)
@@ -2191,8 +2202,8 @@ FsmGraphLayout layoutFsmGraphPass(const FsmGraphData& graph,
         node.rank = vertex.rank;
         node.order = orderByVertex.value(vertex.id);
         node.alias = vertex.alias;
-        node.initialState =
-            vertex.canonicalStateIndex == initialState;
+        node.initialState = !graph.initialStateDisplayName.isEmpty()
+            && vertex.canonicalStateIndex == initialState;
         node.implicitState = vertex.implicitState;
         node.canonicalNodeId = stateVertexIds.at(vertex.canonicalStateIndex);
         node.deadEndState = row.deadEndState;
@@ -2363,7 +2374,7 @@ FsmGraphLayout layoutFsmGraphPass(const FsmGraphData& graph,
         edge.fromState = transition.fromStateDisplayName;
         edge.toState = transition.toStateDisplayName;
         edge.condition = transition.conditionDisplayName;
-        edge.label = conditionId(workEdge.transitionIndex);
+        edge.label = conditionLabel(edge.condition);
         edge.codeLink = transition.codeLink;
         edge.selfLoop = workEdge.selfLoop;
         edge.reversedForLayout = workEdge.reversed;
@@ -2776,8 +2787,9 @@ FsmGraphLayout layoutFsmGraphPass(const FsmGraphData& graph,
                                             renderedPoints.at(i)});
         }
     }
-    const QSizeF labelSize(options.labelWidth, options.labelHeight);
     for (FsmLayoutEdge& edge : layout.edges) {
+        const qreal width = qBound(options.labelWidth, textWidthEstimate(edge.label, options) + 16.0, 220.0);
+        const QSizeF labelSize(width, options.labelHeight);
         const QList<QPointF> renderedPoints = renderedEdgePolyline(edge);
         if (edge.selfLoop) {
             edge.labelAnchor = chooseSelfLoopLabelAnchor(
