@@ -94,6 +94,13 @@ void TabManager::registerWebDocument(WebDocumentPage* page, QTabWidget* group) {
     auto* session = page->documentSession().get();
     if (!observedWebDocuments.contains(session)) {
         observedWebDocuments.insert(session);
+        connect(session, &WebDocumentSession::statusChanged, this,
+                [this, session, wasDirty = session->dirty()]() mutable {
+            if (wasDirty != session->dirty()) {
+                wasDirty = session->dirty();
+                emit workspaceUnsavedChangesChanged();
+            }
+        });
         connect(session, &QObject::destroyed, this, [this, session] { observedWebDocuments.remove(session); webRecoveryKeys.remove(session); });
         session->setTargetValidator([this, session](const QString& target, QString* error) {
             for (auto* other : webDocuments()) if (other->documentSession().get() != session && !other->fileName().isEmpty() && EditorFileIdentity::same(other->fileName(), target)) {
@@ -130,6 +137,8 @@ void TabManager::registerWebDocument(WebDocumentPage* page, QTabWidget* group) {
     group->setTabToolTip(group->indexOf(page),page->fileName().isEmpty() ? page->title() : page->fileName());
     updateWebTabPresentation(group, page);
     emit webDocumentOpened(page);
+    if (page->dirty())
+        emit workspaceUnsavedChangesChanged();
     applyWorkspaceScope(); emit workspaceSessionStateChanged();
 }
 bool TabManager::closeWebDocument(WebDocumentPage* page, bool confirm, bool remember) {
@@ -141,9 +150,12 @@ bool TabManager::closeWebDocument(WebDocumentPage* page, bool confirm, bool reme
         ClosedTabState state; state.webDocument = true; state.webKind = page->documentKind(); state.fileName = name; rememberClosedGroup(state, group);
         recentlyClosedTabs.append(state); while (recentlyClosedTabs.size() > 32) recentlyClosedTabs.removeFirst();
     }
+    const bool closingDirtySession = page->dirty() && page->documentSession()->views().size() == 1;
     if (page->documentSession()->views().size() == 1) clearWebRecovery(page);
     splitController->unregisterPage(page);
     group->removeTab(group->indexOf(page)); repairContextPage(); page->releaseView(); page->deleteLater();
+    if (closingDirtySession)
+        emit workspaceUnsavedChangesChanged();
     if (!closingBatch) splitController->removeEmptyGroups(); emit tabClosed(name); emit workspaceSessionStateChanged(); return true;
 }
 bool TabManager::confirmWebDocuments(const QList<WebDocumentPage*>& pages) {

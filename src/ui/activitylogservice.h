@@ -9,6 +9,7 @@
 #include <QMutex>
 #include <QObject>
 #include <QString>
+#include <array>
 
 enum class ActivityLogLevel {
     Trace,
@@ -50,6 +51,7 @@ public:
     ActivityLogLevel unreadLevel() const;
 
     QList<ActivityLogEvent> events() const;
+    QList<ActivityLogEvent> eventsAfter(quint64 sequence) const;
 
     static QString levelDisplayName(ActivityLogLevel level);
     static QString formatEvent(const ActivityLogEvent& event);
@@ -66,6 +68,7 @@ private:
     QList<ActivityLogEvent> eventList;
     quint64 nextSequence = 1;
     quint64 readThrough = 0;
+    std::array<int, 4> unreadByLevel{};
 };
 
 #endif // ACTIVITYLOGSERVICE_H

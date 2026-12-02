@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QDialog>
 #include <QSettings>
+#include <QScrollBar>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextCursor>
@@ -217,6 +218,84 @@ private slots:
             Q_ARG(QTreeWidgetItem*, row), Q_ARG(int, 0)));
         QVERIFY(EditorFileIdentity::same(window.tabManager->getCurrentDocument().fileName, target));
         QVERIFY(window.close());
+    }
+
+    void activityPreservesSelectionAndViewport()
+    {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        MainWindow window;
+        isolate(window, fixture.path());
+        auto* layout = panels(window);
+        QVERIFY(layout);
+        layout->setAnimationsEnabled(false);
+        layout->setBottomCollapsed(true);
+        QVERIFY(PanelTabTest::reopen(layout, "activity"));
+        auto* output = window.findChild<QPlainTextEdit*>("activityOutputText");
+        QVERIFY(output);
+        auto* service = ActivityLogService::getInstance();
+        service->clear();
+        for (int i = 0; i < 320; ++i)
+            service->append("test", ActivityLogLevel::Info, QStringLiteral("Reading row [%1]").arg(i));
+        QTRY_VERIFY(output->toPlainText().contains("Reading row [319]"));
+        const auto selected = output->document()->find("Reading row [102]");
+        QVERIFY(!selected.isNull());
+        output->setTextCursor(selected);
+        output->centerCursor();
+        const int scroll = output->verticalScrollBar()->value();
+        QVERIFY(scroll > 0 && scroll < output->verticalScrollBar()->maximum());
+        for (bool addEvent : {false, true}) {
+            layout->setBottomCollapsed(true);
+            QVERIFY(!output->isVisible());
+            QSignalSpy changes(output->document(), &QTextDocument::contentsChanged);
+            if (addEvent)
+                service->append("test", ActivityLogLevel::Warning, "Added while hidden");
+            QVERIFY(PanelTabTest::click(layout, "activity"));
+            QTRY_VERIFY(output->isVisible() && !output->visibleRegion().isEmpty());
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+            if (addEvent) {
+                QTRY_COMPARE(output->toPlainText().count("Added while hidden"), 1);
+                QCOMPARE(service->unreadCount(), 0);
+            } else {
+                QCOMPARE(changes.count(), 0);
+            }
+            QCOMPARE(output->textCursor().selectedText(), QStringLiteral("Reading row [102]"));
+            QCOMPARE(output->verticalScrollBar()->value(), scroll);
+        }
+        service->clear();
+        QVERIFY(window.close());
+    }
+
+    void activityRetentionAndPartialReads()
+    {
+        auto* service = ActivityLogService::getInstance();
+        service->clear();
+        QSignalSpy badges(service, &ActivityLogService::unreadChanged);
+        service->append("test", ActivityLogLevel::Info, "routine");
+        QCOMPARE(badges.count(), 0);
+        service->append("test", ActivityLogLevel::Error, "old error");
+        const auto error = service->events().constLast().sequence;
+        service->append("test", ActivityLogLevel::Trace, "attention", -1, {}, true);
+        service->append("test", ActivityLogLevel::Warning, "warning");
+        QCOMPARE(service->unreadCount(), 3);
+        QCOMPARE(service->unreadLevel(), ActivityLogLevel::Error);
+        service->markReadThrough(error);
+        QCOMPARE(service->unreadCount(), 2);
+        QCOMPARE(service->unreadLevel(), ActivityLogLevel::Warning);
+        QCOMPARE(service->eventsAfter(error).size(), 2);
+        for (int i = 0; i < 2000; ++i)
+            service->append("test", ActivityLogLevel::Info, QString::number(i));
+        const auto retained = service->eventsAfter(error);
+        QCOMPARE(retained.size(), 2000);
+        QCOMPARE(retained.constFirst().message, "0");
+        QCOMPARE(service->unreadCount(), 0);
+        QCOMPARE(service->unreadLevel(), ActivityLogLevel::Info);
+        QVERIFY(service->eventsAfter(retained.constLast().sequence).isEmpty());
+        service->clear();
+        service->append("test", ActivityLogLevel::Warning, "after clear");
+        QCOMPARE(service->eventsAfter(error).size(), 1);
+        QCOMPARE(service->unreadCount(), 1);
+        service->clear();
     }
 
     void activityFlushInterleavings_data()

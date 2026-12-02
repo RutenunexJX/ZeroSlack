@@ -2,7 +2,7 @@
 #define ACTIVITYLOGPANELCOORDINATOR_H
 
 #include <QDockWidget>
-#include <QStringList>
+#include <QPointer>
 
 class ActivityLogService;
 class QLabel;
@@ -24,15 +24,12 @@ protected:
 private:
     QDockWidget* activityDock = nullptr;
     QLabel* fileProgress = nullptr;
-    QPlainTextEdit* outputText = nullptr;
+    QPointer<QPlainTextEdit> outputText;
     QAction* clearLogAction = nullptr;
     ActivityLogService* service = nullptr;
-    QStringList pendingLines;
     bool flushQueued = false;
-    bool rebuildFromService = false;
-    quint64 pendingSequence = 0;
+    quint64 displayedSequence = 0;
 
-    void appendExistingEvents();
     void schedulePendingFlush();
     void flushPendingEvents();
     bool isVisibleToUser() const;

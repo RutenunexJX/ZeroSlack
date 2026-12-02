@@ -293,6 +293,7 @@ signals:
     void tabGroupCreated(QTabWidget* group);
     void splitLayoutChanged();
     void workspaceSessionStateChanged();
+    void workspaceUnsavedChangesChanged();
     void workspaceActivationRequested(const QString& workspaceRoot);
     void toolPageClosed(const QString& stableId);
 

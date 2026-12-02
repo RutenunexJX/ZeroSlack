@@ -286,6 +286,63 @@ private slots:
 #endif
     }
 
+    void unsavedWorkspaceCaptionsFollowDocumentChanges()
+    {
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const QString a = files.filePath("first");
+        const QString b = files.filePath("second");
+        const QString fileA = a + "/source.txt";
+        const QString fileB = b + "/source.txt";
+        QVERIFY(write(fileA, "sample A\nline 2\n"));
+        QVERIFY(write(fileB, "sample B\nline 2\n"));
+        MainWindow window;
+        window.workspaceManager->setRecentWorkspacePersistenceEnabledForTesting(false);
+        auto* sessions = window.findChild<WorkspaceSessionCoordinator*>();
+        auto* tabs = window.tabManager.get();
+        tabs->setCrashRecoveryService(std::make_unique<CrashRecoveryService>(files.filePath("recovery")));
+        QVERIFY(sessions);
+        QVERIFY(sessions->openWorkspace(a));
+        QVERIFY(tabs->openFileInTab(fileA));
+        QVERIFY(sessions->openWorkspace(b));
+        QVERIFY(tabs->openFileInTab(fileB));
+        auto* editor = tabs->getCurrentEditor();
+        QVERIFY(editor);
+        auto* bar = window.findChild<QTabBar*>("workspaceIconTabs");
+        QVERIFY(bar);
+        const int first = workspaceTab(bar, a), second = workspaceTab(bar, b);
+        QVERIFY(first >= 0 && second >= 0);
+        auto dirty = [bar](int index) { return bar->tabToolTip(index).contains("Unsaved changes"); };
+        QVERIFY(!dirty(first) && !dirty(second));
+        editor->insertPlainText("edit");
+        QVERIFY(!dirty(first) && dirty(second));
+        QCOMPARE(bar->accessibleTabName(second), bar->tabToolTip(second));
+        QSignalSpy sessionChanges(tabs, &TabManager::workspaceSessionStateChanged);
+        QSignalSpy unsavedChanges(tabs, &TabManager::workspaceUnsavedChangesChanged);
+        auto cursor = editor->textCursor();
+        for (int i = 0; i < 12; ++i) {
+            cursor.setPosition(i);
+            editor->setTextCursor(cursor);
+        }
+        QVERIFY(sessionChanges.count() >= 11);
+        QCOMPARE(unsavedChanges.count(), 0);
+        QVERIFY(!dirty(first) && dirty(second));
+        editor->undo();
+        QVERIFY(!dirty(second));
+        editor->insertPlainText("saved");
+        QVERIFY(dirty(second));
+        QVERIFY(tabs->saveCurrentTab());
+        QVERIFY(!dirty(first) && !dirty(second));
+        editor->insertPlainText("pending");
+        auto* document = tabs->sharedDocumentForEditor(editor);
+        QVERIFY(tabs->saveSharedDocument(document, true, a + "/moved.txt"));
+        QVERIFY(!dirty(first) && !dirty(second));
+        editor->insertPlainText("after save as");
+        QVERIFY(dirty(first) && !dirty(second));
+        QVERIFY(tabs->saveSharedDocument(document));
+        QVERIFY(!dirty(first) && !dirty(second));
+    }
+
     void workspaceIconsAreVisibleAndClickable_data() {
         QTest::addColumn<int>("count");
         QTest::addColumn<bool>("dark");

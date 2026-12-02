@@ -2061,8 +2061,9 @@ void TabManager::setWorkspaceScope(
     }
     changingWorkspaceScope = true;
     if (switched) setContextPage(nullptr);
-    scopedWorkspaceRoots =
-        lexicalTabWorkspaceRoots(workspaceRoots);
+    const auto roots = lexicalTabWorkspaceRoots(workspaceRoots);
+    const bool rootsChanged = scopedWorkspaceRoots != roots;
+    scopedWorkspaceRoots = roots;
     activeWorkspaceRoot =
         lexicalPath(
             activeWorkspaceRootPath);
@@ -2105,6 +2106,8 @@ void TabManager::setWorkspaceScope(
     changingWorkspaceScope = false;
     repairContextPage();
     updateAllTabTitles();
+    if (rootsChanged)
+        emit workspaceUnsavedChangesChanged();
     scanCrashRecoveryCandidates(
         recoveryWorkspacePath(QString()));
     scanCrashRecoveryCandidates(temporaryRecoveryWorkspace());
@@ -3381,6 +3384,7 @@ void TabManager::observeDocument(
             this,
             [this, document](bool dirty) {
                 updateTitlesForDocument(document);
+                emit workspaceUnsavedChangesChanged();
                 if (dirty) {
                     writeRecoverySnapshot(
                         document,
@@ -3419,6 +3423,7 @@ void TabManager::observeDocument(
                 observedDocuments.remove(document);
                 previousDetachedBlocks.remove(document);
                 blockPageLocations.remove(document);
+                emit workspaceUnsavedChangesChanged();
                 if (recoveryQueue) recoveryQueue->cancel(document);
                 explicitExternalReloadDocuments.remove(
                     document);

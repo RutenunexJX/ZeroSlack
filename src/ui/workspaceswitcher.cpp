@@ -24,7 +24,8 @@ WorkspaceSwitcher::WorkspaceSwitcher(WorkspaceManager* workspaces, TabManager* t
     connect(workspaces, &WorkspaceManager::workspaceListChanged, this, &WorkspaceSwitcher::refresh);
     connect(workspaces, &WorkspaceManager::workspaceActivated, this, &WorkspaceSwitcher::refresh);
     connect(workspaces, &WorkspaceManager::workspaceClosed, this, &WorkspaceSwitcher::refresh);
-    connect(tabs, &TabManager::workspaceSessionStateChanged, this, &WorkspaceSwitcher::refresh);
+    connect(tabs, &TabManager::workspaceUnsavedChangesChanged, this, &WorkspaceSwitcher::refresh);
+    connect(tabs, &TabManager::documentIdentityChanged, this, &WorkspaceSwitcher::refresh);
 }
 
 QWidget* WorkspaceSwitcher::createStrip(QWidget* parent)
@@ -71,8 +72,15 @@ QWidget* WorkspaceSwitcher::createStrip(QWidget* parent)
 
 void WorkspaceSwitcher::refresh()
 {
-    if (!workspaces) return;
+    if (!workspaces || bars.isEmpty()) return;
     const auto entries = workspaces->workspaceEntries();
+    QStringList captions;
+    captions.reserve(entries.size());
+    for (const auto& entry : entries) {
+        const bool dirty = tabs && tabs->workspaceHasUnsavedChanges(entry.path);
+        captions.append(tr("%1\n%2%3").arg(entry.alias, QDir::toNativeSeparators(entry.path),
+            dirty ? tr("\nUnsaved changes") : QString()));
+    }
     for (const auto& bar : bars) {
         if (!bar) continue;
         const QSignalBlocker blocker(bar);
@@ -84,16 +92,13 @@ void WorkspaceSwitcher::refresh()
             for (const auto& entry : entries) {
                 const int index = bar->addTab(RoundedIcons::icon(RoundedIcons::Workspaces), QString());
                 bar->setTabData(index, entry.path);
+                bar->setTabWhatsThis(index, tr("Click to switch. Right-click or middle-click to close this workspace."));
             }
         }
         for (int i = 0; i < entries.size(); ++i) {
-            const auto& entry = entries.at(i);
-            const bool dirty = tabs && tabs->workspaceHasUnsavedChanges(entry.path);
-            const QString caption = tr("%1\n%2%3").arg(entry.alias,
-                QDir::toNativeSeparators(entry.path), dirty ? tr("\nUnsaved changes") : QString());
+            const auto& caption = captions.at(i);
             bar->setTabToolTip(i, caption);
             bar->setAccessibleTabName(i, caption);
-            bar->setTabWhatsThis(i, tr("Click to switch. Right-click or middle-click to close this workspace."));
         }
         bar->setCurrentIndex(workspaces->activeWorkspaceIndex());
         bar->setMinimumWidth(qMax(48,qMin(3,int(entries.size()))*(bar->iconSize().width()+24)));

@@ -48,46 +48,21 @@ ActivityLogPanelCoordinator::ActivityLogPanelCoordinator(QWidget* parent)
     clearLogAction->setObjectName(QStringLiteral("activityLogClearAction"));
     clearLogAction->setToolTip(QObject::tr("Clear Activity"));
 
-    appendExistingEvents();
-
-    QObject::connect(service,
-                     &ActivityLogService::eventAppended,
-                     outputText,
-                     [this](const ActivityLogEvent& event) {
-                         pendingSequence = qMax(pendingSequence, event.sequence);
-                         if (!isVisibleToUser()) {
-                             pendingLines.clear();
-                             rebuildFromService = true;
-                             return;
-                         }
-                         pendingLines.append(
-                             ActivityLogService::formatEvent(event));
-                         schedulePendingFlush();
-                     });
-    QObject::connect(service,
-                     &ActivityLogService::cleared,
-                     outputText,
-                     [this]() {
-                         pendingLines.clear();
-                         pendingSequence = 0;
-                         rebuildFromService = !isVisibleToUser();
-                         if (outputText && !rebuildFromService)
-                             outputText->clear();
-                     });
-    QObject::connect(activityDock,
-                     &QDockWidget::visibilityChanged,
-                     outputText,
-                     [this](bool visible) {
-                         if (!visible)
-                             return;
-                         if (rebuildFromService) {
-                             pendingLines.clear();
-                             appendExistingEvents();
-                             rebuildFromService = false;
-                         } else {
-                             schedulePendingFlush();
-                         }
-                     });
+    connect(service, &ActivityLogService::eventAppended, this, [this] {
+        if (!flushQueued && outputText && outputText->isVisible())
+            schedulePendingFlush();
+    });
+    connect(service, &ActivityLogService::cleared, this, [this] {
+        displayedSequence = 0;
+        if (outputText && !outputText->document()->isEmpty())
+            outputText->clear();
+        if (isVisibleToUser())
+            schedulePendingFlush();
+    });
+    connect(activityDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (visible)
+            schedulePendingFlush();
+    });
     QObject::connect(clearLogAction,
                      &QAction::triggered,
                      service,
@@ -104,47 +79,20 @@ void ActivityLogPanelCoordinator::setIndexFileProgress(int processed, int total)
     fileProgress->show();
 }
 
-void ActivityLogPanelCoordinator::appendExistingEvents()
-{
-    if (!outputText || !service)
-        return;
-
-    QStringList lines;
-    const QList<ActivityLogEvent> events = service->events();
-    lines.reserve(events.size());
-    for (const ActivityLogEvent& event : events)
-        lines.append(ActivityLogService::formatEvent(event));
-    outputText->setPlainText(lines.join(QLatin1Char('\n')));
-    QTextCursor spacing(outputText->document());
-    spacing.select(QTextCursor::Document);
-    QTextBlockFormat format;
-    format.setBottomMargin(4);
-    spacing.mergeBlockFormat(format);
-    if (isVisibleToUser() && !events.isEmpty())
-        service->markReadThrough(events.last().sequence);
-}
-
 bool ActivityLogPanelCoordinator::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched == outputText && event->type() == QEvent::Show) {
-        QMetaObject::invokeMethod(this, [this]() {
-            if (isVisibleToUser()) {
-                pendingLines.clear();
-                rebuildFromService = false;
-                appendExistingEvents();
-            }
-        }, Qt::QueuedConnection);
-    }
+    if (watched == outputText && event->type() == QEvent::Show)
+        schedulePendingFlush();
     return QObject::eventFilter(watched, event);
 }
 
 void ActivityLogPanelCoordinator::schedulePendingFlush()
 {
-    if (flushQueued || pendingLines.isEmpty() || !isVisibleToUser())
+    if (flushQueued)
         return;
     flushQueued = true;
     QMetaObject::invokeMethod(
-        outputText,
+        this,
         [this]() {
             flushQueued = false;
             flushPendingEvents();
@@ -154,14 +102,19 @@ void ActivityLogPanelCoordinator::schedulePendingFlush()
 
 void ActivityLogPanelCoordinator::flushPendingEvents()
 {
-    if (!outputText || pendingLines.isEmpty() || !isVisibleToUser())
+    if (!isVisibleToUser())
         return;
 
-    const QString text = pendingLines.join(QLatin1Char('\n'));
-    pendingLines.clear();
+    const auto events = service->eventsAfter(displayedSequence);
+    if (events.isEmpty())
+        return;
+    QStringList lines;
+    lines.reserve(events.size());
+    for (const auto& event : events)
+        lines.append(ActivityLogService::formatEvent(event));
     QScrollBar* scrollBar = outputText->verticalScrollBar();
-    const bool followTail = !scrollBar
-        || scrollBar->value() >= scrollBar->maximum();
+    const bool followTail = !outputText->textCursor().hasSelection()
+        && scrollBar->value() >= scrollBar->maximum();
     QTextCursor cursor(outputText->document());
     cursor.movePosition(QTextCursor::End);
     cursor.beginEditBlock();
@@ -170,11 +123,12 @@ void ActivityLogPanelCoordinator::flushPendingEvents()
     cursor.mergeBlockFormat(format);
     if (!outputText->document()->isEmpty())
         cursor.insertBlock();
-    cursor.insertText(text);
+    cursor.insertText(lines.join(QLatin1Char('\n')));
     cursor.endEditBlock();
-    if (followTail && scrollBar)
+    if (followTail)
         scrollBar->setValue(scrollBar->maximum());
-    service->markReadThrough(pendingSequence);
+    displayedSequence = events.constLast().sequence;
+    service->markReadThrough(displayedSequence);
 }
 
 bool ActivityLogPanelCoordinator::isVisibleToUser() const
