@@ -1,6 +1,8 @@
 # ZeroSlack
 
-Current version: `v0.35.25`
+Current version: `v0.35.26`
+
+Release 0.35.26 adds state transition graphs for the selected elaborated instance. Select a transition to open its assignment in the source. The graph distinguishes conditional reset outcomes and recognizes equality and inequality tests.
 
 Release 0.35.25 organizes Settings into Appearance, Editor and General. Existing custom keyboard bindings are preserved. Editing a search invalidates its replacement preview immediately. File monitoring resumes after a containing directory is replaced and preserves unsaved edits.
 
