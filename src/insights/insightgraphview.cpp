@@ -150,11 +150,20 @@ void InsightGraphView::fitScene(Qt::AspectRatioMode mode)
 
 void InsightGraphView::fitRect(const QRectF& rect, Qt::AspectRatioMode mode)
 {
+    fitRect(rect, mode, 0.0);
+}
+
+void InsightGraphView::fitRect(const QRectF& rect, Qt::AspectRatioMode mode, qreal minimumScale)
+{
     if (rect.isEmpty())
         return;
     fitInView(rect, mode);
     if (!fitUpscalingEnabled && transform().m11() > 1.0) {
         resetTransform();
+        centerOn(rect.center());
+    } else if (transform().m11() < minimumScale) {
+        resetTransform();
+        scale(minimumScale, minimumScale);
         centerOn(rect.center());
     }
     notifyZoomChanged();

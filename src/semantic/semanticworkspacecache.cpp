@@ -1,4 +1,5 @@
 #include <zeroslack/semantic/semanticworkspacecache.h>
+#include "fsmprocedure.h"
 #include "semanticindexsnapshot.h"
 #include "semanticrelationshiprows.h"
 #include <slang/util/VersionInfo.h>
@@ -13,6 +14,7 @@
 #include <QJsonObject>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QStandardPaths>
 #include <QtEndian>
 #include <zlib.h>
@@ -24,7 +26,7 @@
 #include <utility>
 
 namespace {
-constexpr quint32 protocol = 3;
+constexpr quint32 protocol = 5;
 constexpr qint64 maximumPayload = 256 * 1024 * 1024;
 constexpr qint64 maximumDecoded = 512 * 1024 * 1024;
 constexpr qint64 maximumInputBytes = 128 * 1024 * 1024;
@@ -48,6 +50,11 @@ public:
         stream.setByteOrder(QDataStream::LittleEndian);
     }
     template<class... T> void operator()(T&... values) { (value(values), ...); }
+    template<class... T> void nested(T&... values) {
+        if (depth >= 128) throw InvalidCache("Semantic cache nesting limit exceeded");
+        QScopedValueRollback<int> restoreDepth(depth, depth + 1);
+        (*this)(values...);
+    }
     bool atEnd() const { return packed ? cursor == bytes.size() : buffer.atEnd(); }
     qint64 remainingBudget() const { return budget; }
     void check(qint64 allocation = 0) {
@@ -176,6 +183,7 @@ private:
     QHash<QString,quint32> stringIds;
     QList<QString> strings;
     qint64 budget;
+    int depth = 0;
     void requireBytes(qint64 count) {
         if(count>(packed ? bytes.size()-cursor : buffer.bytesAvailable())) throw InvalidCache();
     }
@@ -257,10 +265,17 @@ FIELDS(SemanticDeclaredTypeFacts,externalDeclarationBaseText,rootTypeId,canonica
 FIELDS(SemanticCallableArgument,name,hasDefault,typeText,input)
 FIELDS(SemanticSymbolPresentation,callableSignatureAvailable,callableArguments,callableQualifiedName,callableReturnType,callableReturnsVoid,directModuleVariable,declarationText,expressionText,enumTypeName,enumUnderlyingBitWidthText,packedDimensionsText,unpackedDimensionsText,effectiveScopeKind,qualifiedScopePath,computationRevision,documentRevision,defaultInfo,instanceInfoByPath,objectInfoByPath,elaboratedInstancePaths,defaultDeclaredTypeFacts,declaredTypeFactsByPath)
 FIELDS(SemanticAnalysisBandMetadata,label,displayName,priority,publicationCheckpoint)
+void visit(Codec& c, QPair<int,QString>& key) { c(key.first, key.second); }
+void visit(Codec& c, FsmProcedure::Guard& guard) {
+    auto& [expression,positive,selector,values,caseItem,unresolved,alternative,operands,comparison,logicalNot] = guard;
+    c.nested(expression,positive,selector,values,caseItem,unresolved,alternative,operands,comparison,logicalNot);
+}
+FIELDS(FsmProcedure::Write,target,value,guards,process,source,clocked)
+FIELDS(FsmProcedure::Model,writes,resetLevels,requiresElaboration,excludedProcesses,instanceConfigurations)
 void visit(Codec& c,SemanticSymbolRecord& item) {
-    auto& [stableKey,localHandle,name,location,declarationKind,usageRole,visibility,sourceRole,collectorKind,owner,type,presentation,analysisBand,compilationUnitFileName,compilationUnitSourceOrder,compilationUnitSourceOffset]=item;
+    auto& [stableKey,localHandle,name,location,declarationKind,usageRole,visibility,sourceRole,collectorKind,owner,type,presentation,analysisBand,compilationUnitFileName,compilationUnitSourceOrder,compilationUnitSourceOffset,fsmProcedure]=item;
     Q_UNUSED(localHandle)
-    c(stableKey,name,location,declarationKind,usageRole,visibility,sourceRole,collectorKind,owner,type,presentation,analysisBand,compilationUnitFileName,compilationUnitSourceOrder,compilationUnitSourceOffset);
+    c(stableKey,name,location,declarationKind,usageRole,visibility,sourceRole,collectorKind,owner,type,presentation,analysisBand,compilationUnitFileName,compilationUnitSourceOrder,compilationUnitSourceOffset,fsmProcedure);
 }
 FIELDS(SemanticSourceRange,fileName,line,column,endLine,endColumn,position,length)
 FIELDS(SignalBitRange,known,low,high)
@@ -365,7 +380,7 @@ QString generator()
     return QStringLiteral("zeroslack-semantic/") + QStringLiteral(ZEROSLACK_SEMANTIC_GENERATOR_VERSION)
         + QStringLiteral("/slang-%1.%2.%3/").arg(slang::VersionInfo::getMajor()).arg(slang::VersionInfo::getMinor()).arg(slang::VersionInfo::getPatch())
         + QString::fromUtf8(slang::VersionInfo::getHash().data(),slang::VersionInfo::getHash().size())
-        + QStringLiteral("/source-anchors-v2");
+        + QStringLiteral("/source-anchors-v2/fsm-procedures-v2");
 }
 QByteArray sha(const QByteArray& bytes) { return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex(); }
 QString normalized(const QString& path) { return SemanticInputCapture::pathKey(path); }
@@ -667,7 +682,7 @@ std::optional<WorkspaceAnalysisResult> SemanticWorkspaceCache::restore(
                     if(found==evidenceOwners.cend()) found=evidenceOwners.insert(evidence,normalized(evidence));
                     if(*found!=owner) throw InvalidCache();
                 };
-                if (version == 3) {
+                if (version >= 3) {
                     auto rows = std::make_shared<SemanticRelationshipRows>();
                     QHash<int,std::pair<int,SymbolStableKey>> bindings;
                     const auto bind = [&](int& handle,SymbolStableKey& key) {

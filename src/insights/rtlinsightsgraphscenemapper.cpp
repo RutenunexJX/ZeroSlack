@@ -8,6 +8,7 @@
 #include "roundedicons.h"
 #include "rtlinsightsgraphcontroller.h"
 #include "rtlinsightsgraphconstants.h"
+#include <QTextDocument>
 #include "rtlinsightspanelviewstate.h"
 #include "statetransitiongraphservice.h"
 
@@ -650,15 +651,16 @@ public:
 
         if (!label.isEmpty()) {
             QFont labelFont = font;
-            labelFont.setPixelSize(12);
+            labelFont.setPixelSize(kFsmConditionFontPixels);
             labelFont.setWeight(labelBold ? QFont::DemiBold : QFont::Normal);
             auto* labelItem = new QGraphicsTextItem(label, this);
             labelTextItem = labelItem;
             labelItem->setAcceptedMouseButtons(Qt::NoButton);
             labelItem->setFont(labelFont);
+            labelItem->document()->setDocumentMargin(2.0);
             const qreal labelTextWidth = qBound<qreal>(
                 28.0,
-                QFontMetrics(labelFont).horizontalAdvance(label) + 12.0,
+                QFontMetrics(labelFont).horizontalAdvance(label) + 6.0,
                 220.0);
             labelItem->setTextWidth(labelTextWidth);
             labelItem->setDefaultTextColor(resolvedLabelColor);
@@ -1325,6 +1327,12 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
 
     FsmLayoutOptions options;
     options.direction = FsmLayoutDirection::TopDown;
+    options.minNodeWidth = 2 * options.nodeHorizontalPadding
+        + QFontMetrics(titleMeasureFont).horizontalAdvance(QStringLiteral("initial"));
+    if (state.insightsGraphView->viewport()->width() < 28 * state.insightsGraphView->fontMetrics().height()) {
+        options.nodeSpacing = 36;
+        options.labelEdgeDistance = 16;
+    }
     options.textWidth = [titleMeasureFont](const QString& text) {
         return static_cast<qreal>(
             QFontMetrics(titleMeasureFont).horizontalAdvance(text));
@@ -1354,9 +1362,12 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
         outgoingNodes[fromCanonical].insert(toCanonical);
     }
     QSet<int> initialCanonicalIds;
+    state.initialStateCenter = layout.nodes.constFirst().rect.center();
     for (const FsmLayoutNode& node : layout.nodes) {
-        if (node.initialState)
+        if (node.initialState) {
+            if (initialCanonicalIds.isEmpty()) state.initialStateCenter = node.rect.center();
             initialCanonicalIds.insert(node.canonicalNodeId);
+        }
     }
     QSet<int> reachableCanonicalIds = initialCanonicalIds;
     QList<int> reachabilityQueue = initialCanonicalIds.values();
@@ -1546,7 +1557,7 @@ void RtlInsightsGraphSceneMapper::renderFsmGraphLayoutScene(
 
     state.insightsGraphScene->setSceneRect(layout.sceneBounds);
     state.lastGraphFitRect = layout.sceneBounds;
-    state.insightsGraphView->fitRect(state.lastGraphFitRect, Qt::KeepAspectRatio);
+    controller.fitInitialView();
     populateFsmTransitionsTable(graph);
     applySearchHighlight();
     restoreGraphRefreshPresentation(state, presentation);

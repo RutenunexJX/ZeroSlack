@@ -47,6 +47,7 @@ StateTransitionTriggerService::triggerForSymbol(
     fsmQuery.isCancelled = query.isCancelled;
     fsmQuery.fileName = query.fileName;
     fsmQuery.moduleName = query.moduleName;
+    fsmQuery.instancePath = query.instancePath;
     const FsmSymbolRoleReport role = graphReport
         ? FsmGraphService::roleForSymbol(*graphReport, query.symbolName)
         : fsmService.probeRoleForSymbol(fsmQuery, query.symbolName);

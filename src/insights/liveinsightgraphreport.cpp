@@ -30,6 +30,7 @@ LiveInsightGraphReportPtr buildLiveInsightGraphReport(
     }
     case LiveInsightGraphMode::Fsm: {
         FsmGraphQuery query;
+        query.instancePath = input.instancePath;
         query.fileName = input.fileName;
         query.moduleName = input.moduleName;
         query.isCancelled = cancelled;
@@ -38,6 +39,7 @@ LiveInsightGraphReportPtr buildLiveInsightGraphReport(
     }
     case LiveInsightGraphMode::StateTransition: {
         StateTransitionGraphQuery query;
+        query.instancePath = input.instancePath;
         query.fileName = input.fileName;
         query.moduleName = input.moduleName;
         query.symbolName = input.signalName;

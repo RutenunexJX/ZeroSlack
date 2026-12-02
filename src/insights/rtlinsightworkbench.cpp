@@ -210,11 +210,9 @@ bool RtlInsightWorkbench::refresh()
         input.fileName = currentContext.fileName;
         input.moduleName = currentContext.moduleName;
         input.signalName = currentContext.signalName;
-        if (input.mode == LiveInsightGraphMode::Module) {
-            input.rootIdentity = currentContext.rootIdentity;
-            input.instancePath = currentContext.instancePath;
-            input.configurationIdentity = currentContext.configurationIdentity;
-        }
+        input.instancePath = currentContext.instancePath;
+        input.rootIdentity = currentContext.rootIdentity;
+        input.configurationIdentity = currentContext.configurationIdentity;
         const auto key = liveInsightGraphRequestKey(input, currentContext.workspaceId,
             currentContext.documentId, currentContext.documentRevision);
         if (reportKey != key) {
@@ -600,7 +598,7 @@ void RtlInsightWorkbench::fitNewSurface()
     if (!surfaceNeedsFit || !isVisible()) return;
     QTimer::singleShot(0, this, [this] {
         if (surface && !surface->trace() && surfaceNeedsFit && isVisible()) {
-            surface->fit();
+            if (auto* rtl = surface->rtl()) rtl->fitInitialView();
             surfaceNeedsFit = false;
         } else if (!surface && canvasValue && appliedReportGeneration && surfaceNeedsFit && isVisible()) {
             canvasValue->fit();

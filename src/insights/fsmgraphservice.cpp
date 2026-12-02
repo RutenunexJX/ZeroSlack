@@ -2,7 +2,9 @@
 
 #include "fsmprocedure.h"
 #include "symboltaxonomy.h"
+#include <slang/numeric/SVInt.h>
 
+#include <QMap>
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
@@ -101,6 +103,12 @@ SemanticSymbolRecord syntheticStateRecord(const SemanticSymbolRecord&, const QSt
 using FsmProcedure::Model;
 using FsmProcedure::Guard;
 using FsmProcedure::Write;
+using FsmProcedure::Comparison;
+
+bool inequality(Comparison op)
+{
+    return op == Comparison::NotEqual || op == Comparison::CaseNotEqual || op == Comparison::WildNotEqual;
+}
 
 QString stateName(QString name)
 {
@@ -116,12 +124,12 @@ QString stateName(QString name)
 bool resetLevel(const Guard& gate, const Model& model, int process, bool* active)
 {
     QString name = gate.expression;
-    bool high = gate.positive;
+    bool high = gate.positive != gate.logicalNot;
     if (!gate.selector.isEmpty() && !gate.caseItem && gate.values.size() == 1) {
         const QString value = gate.values.first();
         if (value != "1'b0" && value != "1'b1" && value != "0" && value != "1") return false;
         name = gate.selector;
-        high = (value.endsWith('1') == gate.positive);
+        high = (value.endsWith('1') == high) != inequality(gate.comparison);
     }
     const auto event = model.resetLevels.constFind(qMakePair(process,name));
     if (event != model.resetLevels.cend()) {
@@ -194,7 +202,7 @@ QList<FsmPairCandidate> syntaxCandidates(const Model& model, const SemanticSymbo
                 for (const auto& label : labels) {
                     auto name = stateName(label);
                     if (stateValueRecordByName(records,all,reg,name).isValid()
-                        || (!name.isEmpty() && name.front().isDigit())) names.insert(name);
+                        || (condition.caseItem && !name.isEmpty() && name.front().isDigit())) names.insert(name);
                 }
             }
         }
@@ -227,28 +235,84 @@ void addTerm(Path& path, const QString& term)
 struct ReducedGuard {
     // An empty expression is a known truth value after substituting the source state.
     QString expression;
-    bool truth = true;
+    slang::logic_t truth{1};
     bool selectedState = false;
 };
 
+struct StateDomain {
+    QSet<QString> names;
+    QHash<QString,slang::SVInt> values;
+};
+
+std::optional<slang::SVInt> constantBits(const QString& text, const StateDomain& domain,
+                                        const slang::SVInt* context = nullptr)
+{
+    const auto key = stateName(text);
+    const auto found = domain.values.constFind(key);
+    if (found != domain.values.cend()) return found.value();
+    if (context && text.size() == 2 && text.front() == QChar(39)) {
+        slang::SVInt bits(context->getBitWidth(), 0, false);
+        const auto fill = text.back().toLower();
+        if (fill == '1') bits.setAllOnes();
+        else if (fill == 'x') bits.setAllX();
+        else if (fill == 'z') bits.setAllZ();
+        else if (fill != '0') return {};
+        return bits;
+    }
+    if (text.isEmpty() || !text.front().isDigit()) return {};
+    const auto literal = QString(text).remove('_').toLower();
+    const auto quote = literal.indexOf(QChar(39));
+    if (quote > 0) {
+        bool ok = false;
+        const auto width = literal.first(quote).toUInt(&ok);
+        const auto base = quote + 1 + (literal.mid(quote + 1,1) == "s" ? 1 : 0);
+        if (!ok || !width || width > 65536 || base + 1 >= literal.size()) return {};
+        const QString bases = QStringLiteral("bodh");
+        const int rank = int(bases.indexOf(literal[base]));
+        if (rank < 0) return {};
+        const int radix[] = {2,8,10,16};
+        for (const auto digit : QStringView(literal).sliced(base + 1)) {
+            if (digit == 'x' || digit == 'z' || digit == '?') continue;
+            const auto value = QStringView(u"0123456789abcdef").indexOf(digit);
+            if (value < 0 || value >= radix[rank]) return {};
+        }
+    } else if (!std::all_of(literal.cbegin(),literal.cend(),[](QChar c){ return c >= '0' && c <= '9'; })) {
+        return {};
+    }
+    try { return slang::SVInt::fromString(literal.toStdString()); }
+    catch (const std::invalid_argument&) { return {}; }
+}
+
+slang::logic_t compareBits(const slang::SVInt& left, const slang::SVInt& right, Comparison op)
+{
+    slang::logic_t equal;
+    if (op == Comparison::CaseEqual || op == Comparison::CaseNotEqual)
+        equal = slang::logic_t(exactlyEqual(left,right));
+    else if (op == Comparison::WildEqual || op == Comparison::WildNotEqual)
+        equal = condWildcardEqual(left,right);
+    else equal = left == right;
+    return inequality(op) ? !equal : equal;
+}
+
 ReducedGuard evaluateGuard(const Guard& gate, const Write& write, const QString& reg,
-                           const QString& source, const Model& model, const QSet<QString>& names)
+                           const QString& source, const Model& model, const StateDomain& domain,
+                           bool resetAsserted)
 {
     ReducedGuard result;
     bool resetActive = false;
     if (write.clocked && gate.operands.isEmpty() && resetLevel(gate,model,write.process,&resetActive))
-        return {{},!resetActive,false};
+        return {{},slang::logic_t(resetActive == resetAsserted),false};
     if (gate.unresolved) {
         result.expression = QStringLiteral("Unresolved condition (%1)").arg(gate.expression);
     } else if (!gate.operands.isEmpty()) {
         QStringList terms;
-        result.truth = !gate.alternative;
+        result.truth = slang::logic_t(!gate.alternative);
         for (const auto& operand : gate.operands) {
-            const auto part = evaluateGuard(operand,write,reg,source,model,names);
+            const auto part = evaluateGuard(operand,write,reg,source,model,domain,resetAsserted);
             result.selectedState |= part.selectedState;
             if (part.expression.isEmpty()) {
-                if (part.truth == gate.alternative) {
-                    result.truth = part.truth;
+                result.truth = gate.alternative ? result.truth | part.truth : result.truth & part.truth;
+                if (!result.truth.isUnknown() && bool(result.truth) == gate.alternative) {
                     terms.clear();
                     break;
                 }
@@ -257,36 +321,54 @@ ReducedGuard evaluateGuard(const Guard& gate, const Write& write, const QString&
             }
         }
         result.expression = gate.alternative ? terms.join(QStringLiteral(" || ")) : FsmProcedure::conjunction(terms);
+        if (!terms.isEmpty() && result.truth.isUnknown())
+            result.expression = QStringLiteral("Unresolved condition (%1)").arg(gate.expression);
     } else {
         const auto values = selectedValues(gate,reg);
         if (values.isEmpty()) result.expression = gate.expression;
-        else {
+        else if (gate.comparison != Comparison::None && gate.values.size() == 1) {
+            result.selectedState = true;
+            const bool regOnLeft = gate.selector == reg;
+            const auto from = constantBits(source,domain);
+            const auto other = constantBits(regOnLeft ? gate.values.first() : gate.selector,domain,
+                                            from ? &*from : nullptr);
+            if (from && other)
+                result.truth = regOnLeft ? compareBits(*from,*other,gate.comparison)
+                                         : compareBits(*other,*from,gate.comparison);
+            else
+                result.expression = QStringLiteral("Unresolved condition (%1)").arg(gate.expression);
+        } else {
             result.selectedState = true;
             bool matched = false, dynamic = false;
             for (const auto& value : values) {
                 const auto name = stateName(value);
                 matched |= name == source;
-                dynamic |= !names.contains(name);
+                dynamic |= !domain.names.contains(name);
             }
             if (!matched && dynamic) result.expression = QStringLiteral("Unresolved condition (%1)").arg(gate.expression);
-            else result.truth = matched;
+            else result.truth = slang::logic_t(matched);
         }
     }
-    if (!gate.positive) {
+    if (gate.logicalNot) {
         if (result.expression.isEmpty()) result.truth = !result.truth;
+        else result.expression = FsmProcedure::negated(result.expression);
+    }
+    if (!gate.positive) {
+        // An if takes its else branch for both zero and X. Logical ! preserves X.
+        if (result.expression.isEmpty()) result.truth = slang::logic_t(!bool(result.truth));
         else result.expression = FsmProcedure::negated(result.expression);
     }
     return result;
 }
 
 Path pathFor(const Write& write, const QString& reg, const QString& source, const Model& model,
-             const QSet<QString>& names)
+             const StateDomain& domain, bool resetAsserted)
 {
     Path path;
     for (const auto& gate : write.guards) {
-        const auto reduced = evaluateGuard(gate,write,reg,source,model,names);
+        const auto reduced = evaluateGuard(gate,write,reg,source,model,domain,resetAsserted);
         path.selectedState |= reduced.selectedState;
-        if (reduced.expression.isEmpty()) path.possible &= reduced.truth;
+        if (reduced.expression.isEmpty()) path.possible &= bool(reduced.truth);
         else addTerm(path,reduced.expression);
         if (!path.possible) break;
     }
@@ -299,11 +381,11 @@ struct Outcome {
 };
 
 QList<Outcome> outcomes(const QList<const Write*>& writes, const QString& reg, const QString& from,
-                        const Model& model, const QSet<QString>& names)
+                        const Model& model, const StateDomain& domain, bool resetAsserted = false)
 {
     QList<Outcome> active;
     for (const auto* write : writes) {
-        const auto later = pathFor(*write,reg,from,model,names);
+        const auto later = pathFor(*write,reg,from,model,domain,resetAsserted);
         if (!later.possible) continue;
         for (auto& earlier : active) {
             if (!earlier.path.possible || earlier.write->process != write->process) continue;
@@ -327,7 +409,48 @@ struct FsmBehavior {
     QList<FsmTransition> edges;
 };
 
-FsmBehavior behavior(const Model& model, const FsmPairCandidate& candidate, const QString& file,
+bool mentionsReset(const Guard& guard, const Model& model, int process)
+{
+    bool active;
+    if (guard.operands.isEmpty()) return resetLevel(guard,model,process,&active);
+    return std::any_of(guard.operands.cbegin(),guard.operands.cend(),
+                       [&](const Guard& child) { return mentionsReset(child,model,process); });
+}
+
+QString uniqueReset(const QList<const Write*>& writes, const QString& reg,
+                    const Model& model, const StateDomain& domain)
+{
+    QMap<int,QList<const Write*>> processes;
+    bool hasReset = false;
+    for (const auto* write : writes) {
+        processes[write->process].append(write);
+        for (const auto& guard : write->guards)
+            hasReset |= mentionsReset(guard,model,write->process);
+    }
+    if (!hasReset) return {};
+    auto priorStates = domain.names.values();
+    priorStates.append(QString()); // Also allow an unused encoding or an unknown power-up value.
+    QString unique;
+    for (auto it = processes.cbegin(); it != processes.cend(); ++it) {
+        // The register retains its previous, unknown value until a write wins.
+        Write hold;
+        hold.process = it.key();
+        hold.clocked = true;
+        auto ordered = it.value();
+        ordered.prepend(&hold);
+        for (const auto& prior : priorStates) {
+            for (const auto& outcome : outcomes(ordered,reg,prior,model,domain,true)) {
+                if (!outcome.path.possible) continue;
+                const auto target = stateName(outcome.write->value);
+                if (!domain.names.contains(target) || (!unique.isEmpty() && unique != target)) return {};
+                unique = target;
+            }
+        }
+    }
+    return unique;
+}
+
+FsmBehavior behavior(const Model& model, const FsmPairCandidate& candidate, const QString& instancePath,
                      const std::function<bool()>& cancel)
 {
     FsmBehavior result;
@@ -335,33 +458,35 @@ FsmBehavior behavior(const Model& model, const FsmPairCandidate& candidate, cons
     const auto& next = candidate.nextState.name;
     QStringList sources;
     for (const auto& state : candidate.states) sources.append(state.name);
-    const QSet<QString> names(sources.cbegin(),sources.cend());
-    QSet<QString> resetValues;
-    bool definiteReset = false;
+    StateDomain domain{QSet<QString>(sources.cbegin(),sources.cend()),{}};
+    const auto infoForInstance = [&](const SemanticSymbolRecord& symbol) -> const SemanticElaboratedSymbolInfo& {
+        const auto& info = symbol.presentation;
+        const auto found = info.instanceInfoByPath.constFind(instancePath);
+        return found == info.instanceInfoByPath.cend() ? info.defaultInfo : found.value();
+    };
+    for (const auto& value : infoForInstance(candidate.currentState).enumValues) {
+        if (value.available) {
+            if (auto bits = constantBits(value.valueText,domain)) domain.values.insert(value.name,*bits);
+        }
+    }
+    for (const auto& state : candidate.states) {
+        if (!domain.values.contains(state.name)) {
+            if (auto bits = constantBits(infoForInstance(state).valueText,domain))
+                domain.values.insert(state.name,*bits);
+        }
+    }
     QList<const Write*> regWrites, nextWrites;
     bool defaultSource = false;
     for (const auto& write : model.writes) {
         if (write.clocked && write.target == reg) {
             regWrites.append(&write);
-            bool asserted = false;
-            bool gated = false;
-            for (const auto& gate : write.guards) {
-                bool active = false;
-                if (resetLevel(gate,model,write.process,&active)) asserted |= active;
-                else gated = true;
-            }
-            if (asserted) {
-                const auto value = stateName(write.value);
-                resetValues.insert(names.contains(value) ? value : QString());
-                definiteReset |= !gated;
-            }
         } else if (!write.clocked && write.target == next) {
             nextWrites.append(&write);
         } else continue;
         for (const auto& gate : write.guards)
             if (gate.caseItem && gate.selector == reg && !gate.positive) defaultSource = true;
     }
-    if (definiteReset && resetValues.size() == 1) result.reset = *resetValues.cbegin();
+    result.reset = uniqueReset(regWrites,reg,model,domain);
     if (defaultSource) sources.append(QStringLiteral("default"));
     for (const auto& from : sources) {
         checkReportCancellation(cancel);
@@ -373,7 +498,7 @@ FsmBehavior behavior(const Model& model, const FsmPairCandidate& candidate, cons
                 destination = from;
             }
             FsmTransition edge;
-            if (!names.contains(destination)) {
+            if (!domain.names.contains(destination)) {
                 edge.unresolvedTargetExpression = write.value;
                 destination = QStringLiteral("Unknown target");
             }
@@ -381,12 +506,13 @@ FsmBehavior behavior(const Model& model, const FsmPairCandidate& candidate, cons
             edge.toState = destination;
             edge.condition = FsmProcedure::conjunction(path.terms);
             edge.assignmentTarget = write.target;
-            edge.line = write.line;
-            edge.codeLink = RtlInsightLink::fromFileLine(file,write.line,write.column);
+            edge.line = write.source.line;
+            edge.codeLink = RtlInsightLink::fromFileLine(
+                write.source.fileName, write.source.line, write.source.column);
             result.edges.append(std::move(edge));
         };
-        const auto updates = outcomes(regWrites,reg,from,model,names);
-        const auto decisions = outcomes(nextWrites,reg,from,model,names);
+        const auto updates = outcomes(regWrites,reg,from,model,domain);
+        const auto decisions = outcomes(nextWrites,reg,from,model,domain);
         for (const auto& update : updates) {
             if (!update.path.possible) continue;
             if (update.write->value != next) {
@@ -439,13 +565,20 @@ FsmGraphReport FsmGraphService::buildFsmGraph(const FsmGraphQuery& query) const
         return report;
     }
 
-    const QList<SemanticSymbolRecord> moduleRecords =
-        symbolsInModule(moduleRecord);
-    const QList<SemanticSymbolRecord> allRecords =
-        semanticIndex()->getSymbolRecords();
-    const QString content =
-        semanticIndex()->getCachedFileContent(moduleRecord.location.fileName);
-    const auto model = FsmProcedure::read(content,moduleRecord.name,query.isCancelled);
+    if (!moduleRecord.fsmProcedure) {
+        report.notFoundReason = FsmGraphNotFoundReason::NoFsmGraph;
+        report.notFoundReasonDisplayName = notFoundReasonDisplayName(report.notFoundReason);
+        return report;
+    }
+    const auto moduleRecords = symbolsInModule(moduleRecord);
+    const auto allRecords = semanticIndex()->getSymbolRecords();
+    const auto selected = FsmProcedure::forInstance(*moduleRecord.fsmProcedure,query.instancePath);
+    if (!selected) {
+        report.notFoundReason = FsmGraphNotFoundReason::GenerateConfigurationUnavailable;
+        report.notFoundReasonDisplayName = notFoundReasonDisplayName(report.notFoundReason);
+        return report;
+    }
+    const auto& model = *selected;
     const auto candidates = syntaxCandidates(model,moduleRecord,moduleRecords,allRecords,query.isCancelled);
     for (const FsmPairCandidate& candidate : candidates) {
         checkReportCancellation(query.isCancelled);
@@ -453,7 +586,7 @@ FsmGraphReport FsmGraphService::buildFsmGraph(const FsmGraphQuery& query) const
         const SemanticSymbolRecord& stateRegister = candidate.currentState;
         const SemanticSymbolRecord& nextState = candidate.nextState;
         const QList<SemanticSymbolRecord>& states = candidate.states;
-        auto flow = behavior(model,candidate,moduleRecord.location.fileName,query.isCancelled);
+        auto flow = behavior(model,candidate,query.instancePath,query.isCancelled);
         if (flow.edges.isEmpty()) continue;
         sortTransitions(flow.edges);
         fillDisplayMetadata(graph,
@@ -509,15 +642,23 @@ FsmSymbolRoleReport FsmGraphService::probeRoleForSymbol(
         result.reasonDisplayName = QStringLiteral("symbol is not part of a discovered FSM");
         return result;
     }
-    const auto model = FsmProcedure::read(semanticIndex()->getCachedFileContent(module.location.fileName),
-                                          module.name,query.isCancelled);
+    if (!module.fsmProcedure) {
+        result.reasonDisplayName = notFoundReasonDisplayName(FsmGraphNotFoundReason::NoFsmGraph);
+        return result;
+    }
+    const auto selected = FsmProcedure::forInstance(*module.fsmProcedure,query.instancePath);
+    if (!selected) {
+        result.reasonDisplayName = notFoundReasonDisplayName(FsmGraphNotFoundReason::GenerateConfigurationUnavailable);
+        return result;
+    }
+    const auto& model = *selected;
     const auto candidates = syntaxCandidates(model,module,records,semanticIndex()->getSymbolRecords(),
                                              query.isCancelled,symbolName);
     for (const auto& candidate : candidates) {
         checkReportCancellation(query.isCancelled);
         const bool next = candidate.nextState.name == symbolName;
         if (!next && candidate.currentState.name != symbolName) continue;
-        if (behavior(model,candidate,module.location.fileName,query.isCancelled).edges.isEmpty()) continue;
+        if (behavior(model,candidate,query.instancePath,query.isCancelled).edges.isEmpty()) continue;
         result.inFsm = true;
         result.role = next ? FsmSymbolRole::NextState : FsmSymbolRole::CurrentState;
         return result;
@@ -632,6 +773,12 @@ QList<SemanticSymbolRecord> FsmGraphService::symbolsInModule(
         semanticIndex()->getSymbolRecords(moduleRecord.location.fileName);
     for (const SemanticSymbolRecord& record : records) {
         if (isInsideModule(record, moduleRecord))
+            result.append(record);
+    }
+    const auto owned = semanticIndex()->getSymbolRecordsByOwner(moduleRecord.name);
+    for (const auto& record : owned) {
+        if (record.location.fileName != moduleRecord.location.fileName
+            && record.owner.stableKey == moduleRecord.stableKey)
             result.append(record);
     }
     sortRecords(result);
@@ -883,6 +1030,8 @@ QString FsmGraphService::notFoundReasonDisplayName(
         return QString();
     case FsmGraphNotFoundReason::EmptyModuleName:
         return QStringLiteral("empty module name");
+    case FsmGraphNotFoundReason::GenerateConfigurationUnavailable:
+        return QStringLiteral("Generate configuration is undetermined. Select an elaborated instance in Design.");
     case FsmGraphNotFoundReason::NoMatchingModule:
         return QStringLiteral("no matching module");
     case FsmGraphNotFoundReason::UnsupportedSymbolKind:

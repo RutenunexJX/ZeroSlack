@@ -15,6 +15,7 @@ struct FsmGraphQuery {
     QString moduleName;
     QString fileName;
     std::function<bool()> isCancelled;
+    QString instancePath;
 };
 
 enum class FsmGraphNotFoundReason {
@@ -22,7 +23,8 @@ enum class FsmGraphNotFoundReason {
     EmptyModuleName,
     NoMatchingModule,
     UnsupportedSymbolKind,
-    NoFsmGraph
+    NoFsmGraph,
+    GenerateConfigurationUnavailable
 };
 
 struct FsmTransition {

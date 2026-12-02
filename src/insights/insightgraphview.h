@@ -42,6 +42,7 @@ public:
     void fitScene(Qt::AspectRatioMode mode = Qt::KeepAspectRatio);
     void fitRect(const QRectF& rect,
                  Qt::AspectRatioMode mode = Qt::KeepAspectRatio);
+    void fitRect(const QRectF& rect, Qt::AspectRatioMode mode, qreal minimumScale);
     void centerOnPoint(const QPointF& point);
     void centerOnRect(const QRectF& rect);
 

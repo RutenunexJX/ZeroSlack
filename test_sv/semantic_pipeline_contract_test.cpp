@@ -17,6 +17,7 @@
 #include "tsdocument.h"
 #include <zeroslack/semantic/semanticworkspacecache.h>
 #include <zeroslack/semantic/hierarchyservice.h>
+#include <zeroslack/semantic/fsmgraphservice.h>
 #include <zeroslack/semantic/signaltraceservice.h>
 
 namespace {
@@ -517,6 +518,8 @@ int main(int argc,char**argv){
  if(app.arguments().size()==4 && app.arguments().at(1)=="--cache-child") return persistentChild(app.arguments().at(2),app.arguments().at(3));
  concurrentSourceReplacement(temp.path()+"/concurrent");
  indexFileProgress(temp.path()+"/file-count");
+ compiledFsmBranches(temp.path()+"/fsm");
+ cachedGenerateInstances(temp.path()+"/generate");
  scopedSlangOutputs(temp.path()+"/scoped");
  tracePublication(temp.path()+"/trace-publication");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();
  designPublication(temp.path()+"/design-publication");SemanticIndex::getInstance()->clearSemanticState();EffectiveValueService::getInstance()->clearPublishedFacts();

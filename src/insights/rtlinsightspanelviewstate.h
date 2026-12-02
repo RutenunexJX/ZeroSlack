@@ -80,6 +80,7 @@ struct RtlInsightsPanelViewState
     QString graphSearchText;
     QString currentGraphMode;
     QRectF lastGraphFitRect;
+    QPointF initialStateCenter;
     std::function<void(const QString&,const QString&)> designHandler;
 
     std::function<bool(const RtlInsightSourceLocation&)>

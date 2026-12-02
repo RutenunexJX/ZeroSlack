@@ -1,8 +1,13 @@
 #include "fsmprocedure.h"
-#include <slang/syntax/SyntaxTree.h>
+#include "slangsymbolcollectorhelpers.h"
+#include <slang/ast/ASTVisitor.h>
+#include <slang/ast/Compilation.h>
+#include <slang/syntax/SyntaxPrinter.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/text/SourceManager.h>
+#include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace FsmProcedure {
 using namespace slang;
@@ -18,21 +23,40 @@ bool simple(const QString& text)
 
 class Reader {
 public:
-    Reader(const QString& source, const QString& module, const std::function<bool()>& cancel)
-        : module(module), cancel(cancel)
+    Reader(const ModuleDeclarationSyntax& module, const SourceManager& manager,
+           const std::function<bool()>& cancel)
+        : manager(manager), cancel(cancel)
     {
-        const auto bytes = source.toUtf8();
-        const auto tree = SyntaxTree::fromFileInMemory(
-            std::string_view(bytes.constData(), bytes.size()), manager);
-        findModule(tree->root());
+        for (const auto* member : module.members)
+            findProcess(*member);
+        if (!hasClockedProcess) return;
+        for (const auto& block : std::as_const(blocks)) {
+            ++process;
+            if (block.generated) generated.insert(block.syntax,process);
+            clocked = block.clocked;
+            if (block.edges.size() > 1) {
+                for (auto it = block.edges.cbegin(); it != block.edges.cend(); ++it)
+                    model.resetLevels.insert(qMakePair(process,it.key()),it.value());
+            }
+            walk(*block.statement, {});
+        }
     }
     Model model;
+    QHash<const SyntaxNode*,int> generated;
 private:
-    SourceManager manager;
-    const QString& module;
+    const SourceManager& manager;
     const std::function<bool()>& cancel;
     int process = 0;
     bool clocked = false;
+    struct Block {
+        const SyntaxNode* syntax;
+        const SyntaxNode* statement;
+        QHash<QString,bool> edges;
+        bool clocked;
+        bool generated;
+    };
+    QList<Block> blocks;
+    bool hasClockedProcess = false;
 
     void check() const
     {
@@ -40,28 +64,14 @@ private:
     }
     QString text(const SyntaxNode& node) const
     {
-        const auto range = node.sourceRange();
-        const auto start = range.start(), end = range.end();
-        if (start && end && start.buffer() == end.buffer() && end.offset() >= start.offset()) {
-            const auto bytes = manager.getSourceText(start.buffer()).substr(start.offset(),end.offset()-start.offset());
-            return QString::fromUtf8(bytes.data(), bytes.size()).trimmed();
-        }
-        return QString::fromStdString(node.toString()).trimmed();
+        SyntaxPrinter printer(manager);
+        printer.setExpandIncludes(true).setExpandMacros(true).setIncludeComments(false);
+        return QString::fromStdString(printer.print(node).str()).trimmed();
     }
     template<class Fun> void children(const SyntaxNode& node, Fun visit)
     {
         for (size_t i = 0; i < node.getChildCount(); ++i)
             if (const auto* child = node.childNode(i)) visit(*child);
-    }
-    void findModule(const SyntaxNode& node)
-    {
-        check();
-        if (const auto* decl = node.as_if<ModuleDeclarationSyntax>()) {
-            if (QString::fromStdString(std::string(decl->header->name.valueText())) == module)
-                for (const auto* member : decl->members) findProcess(*member);
-            return;
-        }
-        children(node, [this](const auto& child) { findModule(child); });
     }
     void event(const SyntaxNode& node, QHash<QString,bool>& edges)
     {
@@ -75,27 +85,28 @@ private:
         }
         children(node,[this,&edges](const auto& child) { event(child,edges); });
     }
-    void findProcess(const SyntaxNode& node)
+    void findProcess(const SyntaxNode& node, bool inGenerate = false)
     {
+        check();
         if (const auto* proc = node.as_if<ProceduralBlockSyntax>()) {
             if (node.kind != SyntaxKind::AlwaysFFBlock && node.kind != SyntaxKind::AlwaysBlock
                 && node.kind != SyntaxKind::AlwaysCombBlock && node.kind != SyntaxKind::AlwaysLatchBlock) return;
-            ++process;
             clocked = node.kind == SyntaxKind::AlwaysFFBlock;
-            const auto& body = *proc->statement;
-            if (const auto* timed = body.as_if<TimingControlStatementSyntax>()) {
-                QHash<QString,bool> edges;
+            const SyntaxNode* body = proc->statement;
+            QHash<QString,bool> edges;
+            if (const auto* timed = body->as_if<TimingControlStatementSyntax>()) {
                 event(*timed->timingControl,edges);
-                if (edges.size() > 1) {
-                    for (auto it = edges.cbegin(); it != edges.cend(); ++it)
-                        model.resetLevels.insert(qMakePair(process,it.key()),it.value());
-                }
-                walk(*timed->statement, {});
-            } else walk(body, {});
+                body = timed->statement;
+            }
+            blocks.append({proc, body, std::move(edges), clocked, inGenerate});
+            hasClockedProcess |= clocked;
             return;
         }
-        if (!node.as_if<ModuleDeclarationSyntax>())
-            children(node,[this](const auto& child) { findProcess(child); });
+        if (!node.as_if<ModuleDeclarationSyntax>()) {
+            const bool generatedScope = inGenerate || node.kind == SyntaxKind::IfGenerate
+                || node.kind == SyntaxKind::CaseGenerate || node.kind == SyntaxKind::LoopGenerate;
+            children(node,[&](const auto& child) { findProcess(child,generatedScope); });
+        }
     }
     Guard expressionGuard(const ExpressionSyntax& expr) const
     {
@@ -103,7 +114,7 @@ private:
             return expressionGuard(*paren->expression);
         if (expr.kind == SyntaxKind::UnaryLogicalNotExpression) {
             auto guard = expressionGuard(*expr.as<PrefixUnaryExpressionSyntax>().operand);
-            guard.positive = !guard.positive;
+            guard.logicalNot = !guard.logicalNot;
             return guard;
         }
         Guard guard;
@@ -112,7 +123,16 @@ private:
             if (expr.kind == SyntaxKind::LogicalAndExpression || expr.kind == SyntaxKind::LogicalOrExpression) {
                 guard.alternative = expr.kind == SyntaxKind::LogicalOrExpression;
                 guard.operands = {expressionGuard(*binary->left),expressionGuard(*binary->right)};
-            } else if (expr.kind == SyntaxKind::EqualityExpression || expr.kind == SyntaxKind::CaseEqualityExpression) {
+            } else {
+                switch (expr.kind) {
+                case SyntaxKind::EqualityExpression: guard.comparison = Comparison::Equal; break;
+                case SyntaxKind::InequalityExpression: guard.comparison = Comparison::NotEqual; break;
+                case SyntaxKind::CaseEqualityExpression: guard.comparison = Comparison::CaseEqual; break;
+                case SyntaxKind::CaseInequalityExpression: guard.comparison = Comparison::CaseNotEqual; break;
+                case SyntaxKind::WildcardEqualityExpression: guard.comparison = Comparison::WildEqual; break;
+                case SyntaxKind::WildcardInequalityExpression: guard.comparison = Comparison::WildNotEqual; break;
+                default: return guard;
+                }
                 guard.selector = text(*binary->left);
                 guard.values = {text(*binary->right)};
             }
@@ -200,16 +220,17 @@ private:
             const auto& expr = *stmt->expr;
             if (expr.kind != SyntaxKind::AssignmentExpression && expr.kind != SyntaxKind::NonblockingAssignmentExpression) return;
             const auto& assignment = expr.as<BinaryExpressionSyntax>();
-            const auto loc = manager.getFullyExpandedLoc(assignment.left->getFirstToken().location());
-            if (!loc) return;
+            const auto anchor = slang_symbols::detail::qTextDocumentSourcePosition(
+                &manager, assignment.left->getFirstToken().location());
+            if (!anchor.isValid()) return;
             Write write;
             write.process = process;
             write.clocked = clocked;
             write.target = text(*assignment.left);
-            write.line = int(manager.getLineNumber(loc));
-            const auto column = manager.getColumnNumber(loc);
-            const auto bytes = manager.getSourceText(loc.buffer()).substr(loc.offset()+1-column,column-1);
-            write.column = int(QString::fromUtf8(bytes.data(),bytes.size()).size())+1;
+            write.source.fileName = anchor.fileName;
+            write.source.line = write.source.endLine = anchor.line;
+            write.source.column = write.source.endColumn = anchor.column;
+            write.source.position = anchor.position;
             assign(*assignment.right,guards,write);
         } else {
             Guard unknown;
@@ -222,9 +243,79 @@ private:
 };
 }
 
-Model read(const QString& source, const QString& module, const std::function<bool()>& cancel)
+QHash<const ast::DefinitionSymbol*,std::shared_ptr<const Model>>
+collect(ast::Compilation& compilation, const std::function<bool()>& cancelled)
 {
-    return Reader(source,module,cancel).model;
+    using namespace slang::ast;
+    struct Pending {
+        std::shared_ptr<Model> model;
+        QHash<const SyntaxNode*,int> generated;
+        QHash<const InstanceBodySymbol*,int> knownBodies;
+    };
+    QHash<const DefinitionSymbol*,std::shared_ptr<const Model>> result;
+    QHash<const DefinitionSymbol*,Pending> pending;
+    for (const auto* symbol : compilation.getDefinitions()) {
+        const auto* def = symbol->as_if<DefinitionSymbol>();
+        if (!def || !def->getSyntax()) continue;
+        const auto* module = def->getSyntax()->as_if<ModuleDeclarationSyntax>();
+        if (!module) continue;
+        Reader reader(*module,*compilation.getSourceManager(),cancelled);
+        if (std::none_of(reader.model.writes.cbegin(),reader.model.writes.cend(),
+                         [](const Write& w){ return w.clocked; })) continue;
+        auto model = std::make_shared<Model>(std::move(reader.model));
+        model->requiresElaboration = !reader.generated.isEmpty();
+        result.insert(def,model);
+        if (model->requiresElaboration) pending.insert(def,{model,std::move(reader.generated),{}});
+    }
+    if (pending.isEmpty()) return result;
+    auto instances = makeVisitor([&](auto& visitor,const InstanceSymbol& instance) {
+        if (cancelled && cancelled()) throw std::runtime_error("FSM report cancelled");
+        auto it = pending.find(&instance.getDefinition());
+        if (it != pending.end()) {
+            const auto* body = instance.getCanonicalBody();
+            if (!body) body = &instance.body;
+            auto known = it->knownBodies.constFind(body);
+            int variant;
+            if (known != it->knownBodies.cend()) variant = known.value();
+            else {
+                auto inactive = it->generated;
+                auto processes = makeVisitor(
+                    [&](auto&,const InstanceSymbol&) {},
+                    [&](auto& v,const GenerateBlockSymbol& block) { if (!block.isUninstantiated) v.visitDefault(block); },
+                    [&](auto&,const ProceduralBlockSymbol& proc) { inactive.remove(proc.getSyntax()); });
+                body->visit(processes);
+                auto excluded = inactive.values();
+                std::sort(excluded.begin(),excluded.end());
+                variant = it->model->excludedProcesses.indexOf(excluded);
+                if (variant < 0) {
+                    variant = it->model->excludedProcesses.size();
+                    it->model->excludedProcesses.append(excluded);
+                }
+                it->knownBodies.insert(body,variant);
+            }
+            it->model->instanceConfigurations.insert(QString::fromStdString(instance.getHierarchicalPath()),variant);
+        }
+        visitor.visitDefault(instance);
+    }, [&](auto& v,const GenerateBlockSymbol& block) { if (!block.isUninstantiated) v.visitDefault(block); });
+    compilation.getRoot().visit(instances);
+    return result;
+}
+
+std::optional<Model> forInstance(const Model& model, const QString& instancePath)
+{
+    if (!model.requiresElaboration) return model;
+    const int variant = instancePath.isEmpty()
+        ? (model.excludedProcesses.size() == 1 ? 0 : -1)
+        : model.instanceConfigurations.value(instancePath,-1);
+    if (variant < 0 || variant >= model.excludedProcesses.size()) return {};
+    Model selected = model;
+    const auto& excluded = model.excludedProcesses.at(variant);
+    if (!excluded.isEmpty()) {
+        selected.writes.removeIf([&](const Write& w) {
+            return std::binary_search(excluded.cbegin(),excluded.cend(),w.process);
+        });
+    }
+    return selected;
 }
 
 QString negated(const QString& expression)

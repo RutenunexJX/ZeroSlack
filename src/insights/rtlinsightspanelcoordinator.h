@@ -98,6 +98,7 @@ public:
     void showModuleBlockDiagram();
 
     void focusFit();
+    void fitInitialView();
     void focusZoomIn();
     void focusZoomOut();
     void setFocusSearchText(const QString& text);

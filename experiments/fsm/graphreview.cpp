@@ -3,6 +3,7 @@
 #include "editorsemanticcontextservice.h"
 #include "statetransitiontriggerservice.h"
 #include "rtlinsightspanelcoordinator.h"
+#include "rtlinsightviewplugins.h"
 #include "semanticindexsnapshot.h"
 #include "slangmanager.h"
 #include "statetransitiongraphservice.h"
@@ -11,6 +12,9 @@
 #include "tabmanager.h"
 #include "mycodeeditor.h"
 #include "navigationcommandcoordinator.h"
+#include "mainwindow.h"
+#include "liveinsightscontextview.h"
+#include "hierarchyservice.h"
 #include <QApplication>
 #include <QFile>
 #include <QDir>
@@ -20,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
+#include <QPushButton>
 #include <QStandardPaths>
 #include <QTest>
 #include <QTabWidget>
@@ -30,15 +35,107 @@
 #include <qt_windows.h>
 #endif
 
+static int instanceWindowCheck(const QString& workspace, const QString& output)
+{
+    MainWindow window;
+    window.resize(1280,900);
+    window.show();
+    const auto error = window.openDeskGridTarget(workspace,"leaf.sv",3,11);
+    auto* editor = window.tabManager->getCurrentEditor();
+    QJsonObject result{{"platform",QGuiApplication::platformName()},{"openError",error}};
+    const auto bind = [&](const QString& path) {
+        if (!editor) return false;
+        return QTest::qWaitFor([&] {
+            const auto snapshot = SemanticIndex::getInstance()->snapshotToken();
+            if (!snapshot.isValid()) return false;
+            const auto hierarchy = HierarchyService(snapshot).automaticDesignHierarchy();
+            for (const auto& node : hierarchy.nodes) {
+                if (node.instancePath != path || node.moduleType != "leaf") continue;
+                HierarchyInstanceContext context;
+                context.workspacePath = workspace;
+                context.activeTopModule = node.rootModule;
+                context.instancePath = node.instancePath;
+                context.rootIdentity = node.rootId;
+                context.definitionIdentity = node.definitionId;
+                context.configurationIdentity = node.configurationId;
+                editor->setHierarchyInstanceContext(context);
+                return true;
+            }
+            return false;
+        },20000);
+    };
+    const auto exits = [](QWidget* page) {
+        QStringList targets;
+        for (auto* view : page->findChildren<QGraphicsView*>()) {
+            if (!view->isVisibleTo(page) || !view->scene()) continue;
+            for (auto* edge : view->scene()->items()) {
+                if (edge->data(kGraphKindRole).toString() == "transition"
+                    && edge->data(kGraphPrimaryRole).toString() == "IDLE")
+                    targets.append(edge->data(kGraphSecondaryRole).toString());
+            }
+        }
+        targets.removeDuplicates();
+        return targets;
+    };
+    bool ok = error.isEmpty() && bind("top.slow.u");
+    result["boundSlow"] = ok;
+    LiveInsightsContextView* section = nullptr;
+    if (ok) {
+        const auto position = editor->toPlainText().indexOf("cs, ns") + 1;
+        auto cursor = editor->textCursor();
+        cursor.setPosition(position);
+        editor->setTextCursor(cursor);
+        const auto context = editor->editorSemanticContextForPosition(position,true);
+        editor->sourceSymbolActionRequested(SourceSymbolAction::ShowStateTransitionGraph,context);
+        ok = QTest::qWaitFor([&] {
+            for (auto* view : window.findChildren<LiveInsightsContextView*>()) {
+                if (view->selectedKind() == LiveInsightKind::State && exits(view) == QStringList{"ERR"}) {
+                    section = view;
+                    return true;
+                }
+            }
+            return false;
+        },6000);
+        result["sidebarSlow"] = ok;
+    }
+    if (ok) {
+        ok = bind("top.fast.u");
+        result["editorSwitchedToFast"] = ok;
+        const auto target = section->saveState().value("target").toMap();
+        result["savedTarget"] = target.value("instancePath").toString();
+        section->openFullViewButton()->click();
+        ok = ok && QTest::qWaitFor([&] {
+            auto* page = dynamic_cast<LiveInsightToolPage*>(window.tabManager->toolPage(
+                "live-insight:" + liveInsightKindId(LiveInsightKind::State)));
+            return page && page->contextForTest().instancePath == "top.slow.u"
+                && exits(page) == QStringList{"ERR"};
+        },6000);
+        result["expandedStillSlow"] = ok;
+    }
+    QFile evidence(output+".json");
+    if (!evidence.open(QIODevice::WriteOnly)) return 3;
+    evidence.write(QJsonDocument(result).toJson());
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
-    if (app.arguments().size() < 5 || !initializeUiStyleForTest()) return 2;
     const auto args = app.arguments();
+    if (!initializeUiStyleForTest()) return 2;
+    if (args.size() == 4 && args[1] == "--window")
+        return instanceWindowCheck(args[2],args[3]);
+    if (args.size() < 5) return 2;
     const QString file = QFileInfo(args[1]).absoluteFilePath(), module = args[2], signal = args[3];
     const QString output = args[4];
     QStringList files = args.mid(5);
+    QString instancePath;
+    if (files.value(0) == "--instance") {
+        if (files.size() < 2) return 2;
+        instancePath = files.at(1);
+        files.remove(0,2);
+    }
     files.append(file);
     QHash<QString,QString> contents;
     for (const auto& name : files) {
@@ -60,6 +157,7 @@ int main(int argc, char** argv)
     StateTransitionTriggerService::getInstance()->setSemanticIndex(&index);
     FsmGraphService graphService(&index);
     FsmGraphQuery query;
+    query.instancePath = instancePath;
     query.fileName=file;query.moduleName=module;
     const auto report=graphService.buildFsmGraph(query);
     QJsonArray graphs;
@@ -93,10 +191,15 @@ int main(int argc, char** argv)
         const auto cursor = editor ? editor->textCursor() : QTextCursor();
         clicks.append(QJsonObject{{"file",location.fileName},{"from",location.symbolName},
             {"to",location.secondarySymbolName},{"line",location.line},{"column",location.column},
-            {"opened",opened},{"editorLine",cursor.blockNumber()+1},{"editorColumn",cursor.positionInBlock()+1}});
+            {"opened",opened},{"editorFile",editor ? editor->documentFileName() : QString()},
+            {"editorLine",cursor.blockNumber()+1},{"editorColumn",cursor.positionInBlock()+1}});
         return opened;
     });
-    panel.setGraphSnapshot(index.snapshotToken());
+    InsightViewContext graphContext;
+    graphContext.fileName = file;
+    graphContext.moduleName = module;
+    graphContext.instancePath = instancePath;
+    panel.setGraphContext(graphContext,index.snapshotToken());
     panel.setStateViewEnabled(true);
     panel.showStateTransitionGraphForSignal(file,module,signal);
     auto* view=panel.graphView();
@@ -107,6 +210,7 @@ int main(int argc, char** argv)
         {"symbolCount",symbols.size()},{"graphs",graphs},{"nodes",panel.graphNodeItemCountForTest()},
         {"edges",panel.graphEdgeItemCountForTest()},{"items",QJsonArray::fromStringList(panel.graphTextItemsForTest())}};
     EditorSemanticContext context;
+    context.hierarchyInstance.instancePath = instancePath;
     context.fileName = file;
     context.moduleName = module;
     context.documentText = contents.value(file);
