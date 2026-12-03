@@ -543,9 +543,70 @@ void runUnifiedRegionDocuments()
            !manager.contextPage() && manager.contextDocumentMetadata().documentId.isEmpty());
 }
 
+static void exerciseFoldedViewSnapshot()
+{
+    QTemporaryDir fixture;
+    const QString path = fixture.filePath("folded.sv");
+    QString source = QStringLiteral("module folded;\n");
+    for (int i = 0; i < 3; ++i)
+        source += QStringLiteral("initial begin : part%1\n  logic v;\nend\n").arg(i);
+    source += QStringLiteral("endmodule\n");
+    for (int i = 0; i < 70; ++i)
+        source += QStringLiteral("// row %1\n").arg(i);
+    SharedDocument shared(path, path, source);
+    QWidget host;
+    QHBoxLayout row(&host);
+    MyCodeEditor left, right;
+    row.addWidget(&left);
+    row.addWidget(&right);
+    host.resize(740, 280);
+    host.show();
+    shared.attachView(&left);
+    shared.attachView(&right);
+    QCoreApplication::processEvents();
+    expect("split views fold independently in a different order",
+           left.toggleFoldAtLineForTest(7) && left.toggleFoldAtLineForTest(1)
+           && right.toggleFoldAtLineForTest(4));
+    QTextCursor selection(left.document()->findBlockByNumber(42));
+    selection.movePosition(QTextCursor::EndOfBlock);
+    selection.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor, 2);
+    left.setTextCursor(selection);
+    right.setTextCursor(QTextCursor(right.document()->findBlockByNumber(35)));
+    left.viewProjectionActive();
+    right.viewProjectionActive();
+    left.verticalScrollBar()->setValue(11);
+    right.verticalScrollBar()->setValue(17);
+    const auto saved = shared.viewState(&left);
+    const auto peer = shared.viewState(&right);
+    expect("snapshot reads the latest reverse selection, scroll and ordered folds",
+           saved.cursorPosition == selection.position() && saved.anchorPosition == selection.anchor()
+           && saved.verticalScrollValue == 11 && peer.verticalScrollValue == 17
+           && saved.folding.collapsedRanges.size() == 2
+           && saved.folding.collapsedRanges.at(0).fallbackStartLine == 1
+           && saved.folding.collapsedRanges.at(1).fallbackStartLine == 7
+           && peer.folding.collapsedRanges.size() == 1
+           && peer.folding.collapsedRanges.first().fallbackStartLine == 4);
+    expect("detach reads the current view without changing its peer",
+           shared.detachView(&left) && left.document() != right.document()
+           && left.textCursor().position() == saved.cursorPosition
+           && left.textCursor().anchor() == saved.anchorPosition
+           && left.foldCollapsedAtLineForTest(1) && left.foldCollapsedAtLineForTest(7)
+           && left.verticalScrollBar()->value() == saved.verticalScrollValue
+           && right.textCursor().position() == peer.cursorPosition
+           && right.verticalScrollBar()->value() == peer.verticalScrollValue);
+    expect("reopening the first view restores its identity and independent folds",
+           shared.attachView(&left, saved) == saved.viewId && left.document() == right.document()
+           && left.foldCollapsedAtLineForTest(1) && !left.foldCollapsedAtLineForTest(4)
+           && left.foldCollapsedAtLineForTest(7) && right.foldCollapsedAtLineForTest(4)
+           && left.textCursor().position() == saved.cursorPosition
+           && left.textCursor().anchor() == saved.anchorPosition
+           && left.verticalScrollBar()->value() == saved.verticalScrollValue);
+}
+
 int main(int argc, char** argv)
 {
     QApplication application(argc, argv);
+    exerciseFoldedViewSnapshot();
     runMetadataRefreshRegression();
     runRecoveryQueueRegression();
 
@@ -651,8 +712,6 @@ int main(int argc, char** argv)
     rightCursor.setPosition(
         qMax(0, right.document()->characterCount() - 1));
     right.setTextCursor(rightCursor);
-    document->captureViewState(&left);
-    document->captureViewState(&right);
     expect("selection belongs to the view, not the document",
            document->viewState(&left).anchorPosition == 0
                && document->viewState(&left).cursorPosition == 6

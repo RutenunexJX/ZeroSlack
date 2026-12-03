@@ -572,6 +572,8 @@ void MyCodeEditorState::refreshDiagnosticPresentation(
 {
     if (!editor)
         return;
+    if (diagnostics.isEmpty() && editor->property(kDiagnosticsEmptyProperty).toBool())
+        return;
 
     const EditorVisibleDocumentRange range =
         visibleDocumentRange(editor);

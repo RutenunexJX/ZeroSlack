@@ -61,11 +61,9 @@ bool sameLexicalPath(const QString& left,
     return lexicalPath(left) == lexicalPath(right);
 }
 
-bool pathInsideWorkspaceRoot(const QString& fileName,
-                             const QString& workspaceRoot)
+bool pathInsideWorkspaceRoot(const QString& fileKey,
+                             const QString& rootKey)
 {
-    const QString fileKey = identityKey(fileName);
-    const QString rootKey = identityKey(workspaceRoot);
     if (fileKey.isEmpty() || rootKey.isEmpty())
         return false;
     const QString rootPrefix = rootKey.endsWith(QLatin1Char('/'))
@@ -92,15 +90,15 @@ QStringList lexicalTabWorkspaceRoots(const QStringList& roots)
     return normalized;
 }
 
-QString workspaceRootForFile(
-    const QString& fileName,
-    const QStringList& workspaceRoots)
+template<typename KeyForRoot>
+QString workspaceRootForIdentity(
+    const QString& fileKey, const QStringList& workspaceRoots, KeyForRoot keyForRoot)
 {
     QString best;
     qsizetype bestIdentityLength = -1;
     for (const QString& root : workspaceRoots) {
-        const QString rootKey = identityKey(root);
-        if (!pathInsideWorkspaceRoot(fileName, root)
+        const QString rootKey = keyForRoot(root);
+        if (!pathInsideWorkspaceRoot(fileKey, rootKey)
             || rootKey.size() <= bestIdentityLength)
             continue;
         best = root;
@@ -108,6 +106,40 @@ QString workspaceRootForFile(
     }
     return best;
 }
+
+QString workspaceRootForFile(const QString& fileName, const QStringList& workspaceRoots)
+{
+    if (workspaceRoots.isEmpty())
+        return {};
+    return workspaceRootForIdentity(identityKey(fileName), workspaceRoots, identityKey);
+}
+
+class WorkspaceOwnerLookup
+{
+public:
+    explicit WorkspaceOwnerLookup(const QStringList& roots)
+        : roots(roots), keys(EditorFileIdentity::lookupKeys(roots)) {}
+
+    QString rootKey(const QString& root) const
+    {
+        const auto it = keys.constFind(root);
+        return it == keys.cend() ? identityKey(root) : it.value();
+    }
+
+    QString ownerForFile(const QString& file) const
+    {
+        return roots.isEmpty() || file.isEmpty() ? QString() : ownerForIdentity(identityKey(file));
+    }
+
+    QString ownerForIdentity(const QString& fileKey) const
+    {
+        return workspaceRootForIdentity(fileKey, roots, [this](const QString& root) { return keys.value(root); });
+    }
+
+private:
+    const QStringList roots;
+    const QHash<QString, QString> keys;
+};
 
 HierarchyInstanceContext unboundTabInstanceContext(
     const QString& workspaceRoot)
@@ -1835,25 +1867,26 @@ void TabManager::repairContextPage()
 
 DocumentSnapshot TabManager::contextDocumentMetadata() const
 {
-    if (auto* page=qobject_cast<AssociatedBlockPage*>(contextPage())) {
+    QWidget* const context = contextPage();
+    if (auto* page=qobject_cast<AssociatedBlockPage*>(context)) {
         DocumentSnapshot value; if (auto* document=page->ownerDocument()) {
             value.documentId=document->documentId(); value.fileName=document->fileName(); value.dirty=document->dirty();
             value.saved=!value.fileName.isEmpty(); value.textVersion=int(document->textRevision());
         } return value;
     }
-    if (auto* page = qobject_cast<WebDocumentPage*>(contextPage())) {
+    if (auto* page = qobject_cast<WebDocumentPage*>(context)) {
         DocumentSnapshot value;
         value.documentId = page->documentId(); value.fileName = page->fileName();
         value.dirty = page->dirty(); value.saved = !value.fileName.isEmpty();
         value.textVersion = int(page->documentSession()->currentRevision());
         return value;
     }
-    if (auto* page = qobject_cast<PdfDocumentPage*>(contextPage())) {
+    if (auto* page = qobject_cast<PdfDocumentPage*>(context)) {
         DocumentSnapshot value;
         value.documentId = QStringLiteral("pdf:") + identityKey(page->fileName());
         value.fileName = page->fileName(); return value;
     }
-    return documentQueries.currentDocumentMetadata(contextEditor());
+    return documentQueries.currentDocumentMetadata(qobject_cast<MyCodeEditor*>(context));
 }
 
 bool TabManager::activateOpenFile(const QString& fileName)
@@ -2009,6 +2042,13 @@ void TabManager::refreshSemanticPresentations(
 
 void TabManager::updateTabTitle(MyCodeEditor* editor)
 {
+    auto* document = sharedDocumentForEditor(editor);
+    updateTabTitleForWorkspace(editor, document, document ? workspaceForFile(document->fileName()) : QString());
+}
+
+void TabManager::updateTabTitleForWorkspace(
+    MyCodeEditor* editor, SharedDocument* document, const QString& workspace)
+{
     if (!editor || !splitController)
         return;
     QTabWidget* group =
@@ -2017,22 +2057,26 @@ void TabManager::updateTabTitle(MyCodeEditor* editor)
         group ? group->indexOf(editor) : -1;
     if (!group || index < 0)
         return;
-    group->setTabText(index, tabTitleForEditor(editor));
-    group->setTabToolTip(index, tabToolTipForEditor(editor));
+    if (document)
+        documentModel->refreshEditorState(editor);
+    QString baseTitle;
+    group->setTabText(index, tabTitleForEditor(editor, workspace, baseTitle));
     group->tabBar()->setTabData(
         index,
         editor->property("editorViewId"));
-    if (auto* document = sharedDocumentForEditor(editor)) {
+    if (document) {
         UiControls::TabPresentation state;
         state.documentId = document->documentId();
         state.viewId = editor->property("editorViewId").toString();
-        state.title = tabTitleForEditor(editor, false);
+        state.title = baseTitle;
         state.path = QDir::toNativeSeparators(document->fileName());
         state.dirty = document->dirty();
         state.externalChange = document->externalState() == SharedDocumentExternalState::ExternallyModified;
         state.conflict = document->externalState() == SharedDocumentExternalState::Conflict;
         state.readOnly = document->readOnly(); state.locked = isTabLocked(editor);
         UiControls::setTabPresentation(group, editor, state);
+    } else {
+        group->setTabToolTip(index, QStringLiteral("Untitled document"));
     }
     if (editor == getCurrentEditor()) {
         const QString fileName =
@@ -2067,6 +2111,7 @@ void TabManager::setWorkspaceScope(
     activeWorkspaceRoot =
         lexicalPath(
             activeWorkspaceRootPath);
+    const WorkspaceOwnerLookup owners(scopedWorkspaceRoots);
     const auto workspaceEditors = allEditors() + auxiliaryViews();
     for (MyCodeEditor* editor : workspaceEditors) {
         if (!editor)
@@ -2076,20 +2121,22 @@ void TabManager::setWorkspaceScope(
         const HierarchyInstanceContext current =
             editor->hierarchyInstanceContext();
         const DocumentSnapshot document =
-            getDocumentForEditor(editor);
-        const QString owner = workspaceForFile(document.fileName);
+            documentModel->documentMetadataForEditor(editor);
+        const QString owner = owners.ownerForFile(document.fileName);
         editor->setProperty("standaloneDocument", owner.isEmpty());
-        if (identityKey(current.workspacePath) != identityKey(owner))
+        if (owners.rootKey(current.workspacePath) != owners.rootKey(owner))
             editor->setHierarchyInstanceContext(unboundTabInstanceContext(owner));
     }
     applyWorkspaceScope();
     if (switched) {
-        MyCodeEditor* preferred = lastWorkspaceEditors.value(identityKey(activeWorkspaceRoot));
+        const QString activeKey = owners.rootKey(activeWorkspaceRoot);
+        MyCodeEditor* preferred = lastWorkspaceEditors.value(activeKey);
         if (!preferred || !editorVisibleInWorkspaceScope(preferred)) {
             preferred = nullptr;
             for (MyCodeEditor* editor : allEditors()) {
-                if (identityKey(workspaceForFile(getDocumentForEditor(editor).fileName))
-                    == identityKey(activeWorkspaceRoot) && !isTemporaryEditor(editor)) {
+                const auto* document = sharedDocumentForEditor(editor);
+                const QString owner = owners.ownerForFile(documentModel->documentMetadataForEditor(editor).fileName);
+                if (owners.rootKey(owner) == activeKey && (!document || !owner.isEmpty())) {
                     preferred = editor;
                     break;
                 }
@@ -2127,13 +2174,38 @@ bool TabManager::isTemporaryEditor(MyCodeEditor* editor) const
 
 bool TabManager::workspaceHasUnsavedChanges(const QString& workspaceRoot) const
 {
-    for (auto* page : webDocuments()) if (page->dirty() && identityKey(workspaceForFile(page->fileName())) == identityKey(workspaceRoot)) return true;
-    for (const auto* document : sharedDocuments->documents()) {
-        if (document->dirty()
-            && identityKey(workspaceForFile(document->fileName())) == identityKey(workspaceRoot))
-            return true;
+    return workspacesWithUnsavedChanges({workspaceRoot}).contains(workspaceRoot);
+}
+
+QSet<QString> TabManager::workspacesWithUnsavedChanges(const QStringList& workspaceRoots) const
+{
+    QSet<QString> dirtyFiles;
+    for (auto* page : webDocuments()) {
+        if (page->dirty())
+            dirtyFiles.insert(page->fileName());
     }
-    return false;
+    for (const auto* document : sharedDocuments->documents()) {
+        if (document->dirty())
+            dirtyFiles.insert(document->fileName());
+    }
+    if (dirtyFiles.isEmpty() || workspaceRoots.isEmpty())
+        return {};
+
+    QStringList paths = dirtyFiles.values() + scopedWorkspaceRoots + workspaceRoots;
+    paths.removeDuplicates();
+    const auto identities = EditorFileIdentity::lookupKeys(paths);
+    const auto keyFor = [&identities](const QString& path) { return identities.value(path); };
+    QSet<QString> dirtyOwnerKeys;
+    for (const auto& file : dirtyFiles) {
+        const auto owner = workspaceRootForIdentity(keyFor(file), scopedWorkspaceRoots, keyFor);
+        dirtyOwnerKeys.insert(keyFor(owner));
+    }
+    QSet<QString> result;
+    for (const auto& root : workspaceRoots) {
+        if (dirtyOwnerKeys.contains(keyFor(root)))
+            result.insert(root);
+    }
+    return result;
 }
 
 bool TabManager::closeTabsInWorkspace(
@@ -2392,33 +2464,56 @@ TabManager::workspaceSessionTabs(const QString& workspaceRoot) const
 {
     QList<WorkspaceSessionTabState> states;
     if (workspaceRoot.isEmpty()) return states;
-    for (const auto& pending : pendingAssociatedTabs)
-        if (identityKey(pending.filePath.isEmpty() ? pending.viewState.value("workspaceRoot").toString() : workspaceForFile(pending.filePath))==identityKey(workspaceRoot)) states.append(pending);
+    const WorkspaceOwnerLookup owners(scopedWorkspaceRoots);
+    const QString rootKey = owners.rootKey(workspaceRoot);
+    const auto ownerKeyFor = [&](const QString& fileKey) {
+        return owners.rootKey(owners.ownerForIdentity(fileKey));
+    };
+    const auto canSaveFile = [&](const QString& file) {
+        return ownerKeyFor(identityKey(file)) == rootKey && QFileInfo(file).isFile();
+    };
+    for (const auto& pending : pendingAssociatedTabs) {
+        const QString ownerKey = pending.filePath.isEmpty()
+            ? identityKey(pending.viewState.value("workspaceRoot").toString())
+            : ownerKeyFor(identityKey(pending.filePath));
+        if (ownerKey == rootKey)
+            states.append(pending);
+    }
+    auto* current = getCurrentEditor();
+    auto* currentDocument = sharedDocumentForEditor(current);
+    auto* lastEditor = currentDocument && ownerKeyFor(identityKey(currentDocument->fileName())).isEmpty()
+        ? lastWorkspaceEditors.value(rootKey).data() : nullptr;
     const auto groups = splitController->groups();
     for (auto* group : groups) for (int index = 0; index < group->count(); ++index) {
         QWidget* page = group->widget(index);
         WorkspaceSessionTabState state;
         if (auto* web = qobject_cast<WebDocumentPage*>(page)) {
-            state.filePath = web->fileName(); state.kind = web->documentKind() == WebDocumentPage::Kind::Markdown ? "markdown" : "blocks";
+            state.filePath = web->fileName();
+            if (!canSaveFile(state.filePath)) continue;
+            state.kind = web->documentKind() == WebDocumentPage::Kind::Markdown ? "markdown" : "blocks";
             state.documentId = web->documentId(); state.viewId = web->viewIdentity(); state.viewState = web->viewState();
         } else if (auto* pdf = qobject_cast<PdfDocumentPage*>(page)) {
-            state.filePath = pdf->fileName(); state.kind = "pdf"; state.documentId = "pdf:" + identityKey(state.filePath);
+            state.filePath = pdf->fileName();
+            const QString fileKey = identityKey(state.filePath);
+            if (ownerKeyFor(fileKey) != rootKey || !QFileInfo(state.filePath).isFile()) continue;
+            state.kind = "pdf"; state.documentId = "pdf:" + fileKey;
             state.viewId = pdf->viewIdentity(); state.viewState = pdf->viewState();
         } else if (auto* block = qobject_cast<AssociatedBlockPage*>(page)) {
             auto* document=block->ownerDocument(); if(!document) continue;
             state.filePath=document->fileName(); state.kind="associatedBlock"; state.documentId=document->documentId();
+            if (!state.filePath.isEmpty() && !canSaveFile(state.filePath)) continue;
             state.viewId=block->viewIdentity(); state.viewState={{"blockId",block->blockId()}};
             if (state.filePath.isEmpty()) {
-                if(identityKey(document->property("associatedWorkspace").toString())!=identityKey(workspaceRoot)) continue;
+                if(identityKey(document->property("associatedWorkspace").toString())!=rootKey) continue;
                 QString issue;
                 const auto associations=DocumentBlockStore::get(block->model())->recoveryState(&issue,crashRecoveryService->recoveryRootPath());
                 if(!issue.isEmpty()) continue;
                 state.viewState.insert("recovery",QJsonObject{{"text",document->textDocument()->toPlainText()},{"associations",associations}});
             }
         } else if (auto* editor = qobject_cast<MyCodeEditor*>(page)) {
-            const auto snapshot = getDocumentForEditor(editor);
+            const auto snapshot = documentModel->documentMetadataForEditor(editor);
             state.filePath = snapshot.fileName; state.documentId = snapshot.documentId; state.kind = "code";
-            if (!fileIo.isSystemVerilogFile(state.filePath)) continue;
+            if (!fileIo.isSystemVerilogFile(state.filePath) || !canSaveFile(state.filePath)) continue;
             const auto cursor = editor->textCursor();
             state.cursorLine = cursor.blockNumber() + 1; state.cursorColumn = cursor.positionInBlock() + 1;
             state.verticalScrollValue = editor->verticalScrollBar()->value();
@@ -2429,11 +2524,8 @@ TabManager::workspaceSessionTabs(const QString& workspaceRoot) const
                 folds.append(QJsonObject{{"start", range.startAnchor.isNull() ? range.fallbackStartLine : range.startAnchor.blockNumber()},
                     {"end", range.endAnchor.isNull() ? range.fallbackEndLine : range.endAnchor.blockNumber()}});
             state.viewState = {{"cursor", cursor.position()}, {"anchor", cursor.anchor()}, {"folds", folds}};
-            state.active = editor == getCurrentEditor() || (isTemporaryEditor(getCurrentEditor())
-                && lastWorkspaceEditors.value(identityKey(workspaceRoot)) == editor);
+            state.active = editor == current || editor == lastEditor;
         } else continue;
-        if (!(state.kind=="associatedBlock" && state.filePath.isEmpty())
-            && (identityKey(workspaceForFile(state.filePath)) != identityKey(workspaceRoot) || !QFileInfo(state.filePath).isFile())) continue;
         state.pageId = splitController->pageId(page); state.regionId = splitController->regionForGroup(group);
         state.groupId = splitController->groupId(group); state.groupIndex = groups.indexOf(group); state.tabIndex = index;
         state.active = state.active || (group == activeTabWidget() && group->currentWidget() == page);
@@ -2444,8 +2536,13 @@ TabManager::workspaceSessionTabs(const QString& workspaceRoot) const
 
 QJsonObject TabManager::workspaceSessionPageLayout(const QString& workspaceRoot) const
 {
+    return workspaceSessionPageLayout(workspaceSessionTabs(workspaceRoot));
+}
+
+QJsonObject TabManager::workspaceSessionPageLayout(const QList<WorkspaceSessionTabState>& tabs) const
+{
     QSet<QString> documentPages;
-    for (const auto& tab : workspaceSessionTabs(workspaceRoot)) documentPages.insert(tab.pageId);
+    for (const auto& tab : tabs) documentPages.insert(tab.pageId);
     return splitController->savePageLayout([&](QWidget* page) {
         if (qobject_cast<MyCodeEditor*>(page) || qobject_cast<WebDocumentPage*>(page) || qobject_cast<PdfDocumentPage*>(page) || qobject_cast<AssociatedBlockPage*>(page))
             return documentPages.contains(splitController->pageId(page));
@@ -2610,6 +2707,8 @@ void TabManager::applyWorkspaceScope()
 {
     if (!splitController)
         return;
+    const WorkspaceOwnerLookup owners(scopedWorkspaceRoots);
+    const QString activeKey = owners.rootKey(activeWorkspaceRoot);
     bool activeChanged = false;
     for (QTabWidget* group : splitController->groups()) {
         const int previousIndex =
@@ -2627,10 +2726,17 @@ void TabManager::applyWorkspaceScope()
                 const auto* web = qobject_cast<WebDocumentPage*>(group->widget(index));
                 const auto* pdf = qobject_cast<PdfDocumentPage*>(group->widget(index));
                 const auto* block=qobject_cast<AssociatedBlockPage*>(group->widget(index));
-                const QString webOwner = web ? workspaceForFile(web->fileName()) : pdf ? workspaceForFile(pdf->fileName())
-                    : block && block->ownerDocument() ? (block->ownerDocument()->fileName().isEmpty()
-                        ? block->ownerDocument()->property("associatedWorkspace").toString() : workspaceForFile(block->ownerDocument()->fileName())) : QString();
-                const bool visible = (web || pdf || block) ? (webOwner.isEmpty() || identityKey(webOwner) == identityKey(activeWorkspaceRoot)) : editorVisibleInWorkspaceScope(editor);
+                QString owner;
+                if (web) owner = owners.ownerForFile(web->fileName());
+                else if (pdf) owner = owners.ownerForFile(pdf->fileName());
+                else if (block && block->ownerDocument()) {
+                    const auto* document = block->ownerDocument();
+                    owner = document->fileName().isEmpty() ? document->property("associatedWorkspace").toString()
+                                                          : owners.ownerForFile(document->fileName());
+                } else if (editor && !activeWorkspaceRoot.isEmpty()) {
+                    owner = owners.ownerForFile(documentModel->documentMetadataForEditor(editor).fileName);
+                }
+                const bool visible = owner.isEmpty() || owners.rootKey(owner) == activeKey;
                 group->setTabVisible(index, visible);
                 if (visible
                     && firstVisibleIndex < 0) {
@@ -2954,10 +3060,11 @@ bool TabManager::bindEditorToDocument(
     editor->setProperty(
         "sharedDocumentId", document->documentId());
     editor->acceptLoadedTextAsSemanticBaseline();
+    const QString owner = workspaceForFile(document->fileName());
     editor->setHierarchyInstanceContext(
-        unboundTabInstanceContext(workspaceForFile(document->fileName())));
-    editor->setProperty("standaloneDocument", workspaceForFile(document->fileName()).isEmpty());
-    DocumentBlockStore::get(editor->blockModel())->bind(document->fileName(), workspaceForFile(document->fileName()));
+        unboundTabInstanceContext(owner));
+    editor->setProperty("standaloneDocument", owner.isEmpty());
+    DocumentBlockStore::get(editor->blockModel())->bind(document->fileName(), owner);
     documentModel->registerEditor(
         editor, document->fileName());
     observeDocument(document);
@@ -3445,8 +3552,11 @@ void TabManager::updateTitlesForDocument(
 
 void TabManager::updateAllTabTitles()
 {
-    for (MyCodeEditor* editor : allEditors())
-        updateTabTitle(editor);
+    const WorkspaceOwnerLookup owners(scopedWorkspaceRoots);
+    for (MyCodeEditor* editor : allEditors()) {
+        auto* document = sharedDocumentForEditor(editor);
+        updateTabTitleForWorkspace(editor, document, document ? owners.ownerForFile(document->fileName()) : QString());
+    }
     applyTabGrouping();
 }
 
@@ -3459,22 +3569,18 @@ QString TabManager::shortestDistinctTitle(
         pathComponents(fileName);
     if (components.isEmpty())
         return fileName;
+    const QString basename = QFileInfo(fileName).fileName();
+    QString targetKey;
     QList<QStringList> conflicts;
     for (SharedDocument* document :
          sharedDocuments->documents()) {
-        if (!document
-            || document->fileName().isEmpty()
-            || identityKey(document->fileName())
-                   == identityKey(fileName)
-            || QFileInfo(document->fileName())
-                       .fileName()
-                       .compare(
-                           QFileInfo(fileName)
-                               .fileName(),
-                           Qt::CaseInsensitive)
-                   != 0) {
+        if (!document || document->fileName().isEmpty() || document->fileName() == fileName
+            || QFileInfo(document->fileName()).fileName().compare(basename, Qt::CaseInsensitive) != 0)
             continue;
-        }
+        if (targetKey.isEmpty())
+            targetKey = identityKey(fileName);
+        if (identityKey(document->fileName()) == targetKey)
+            continue;
         conflicts.append(
             pathComponents(
                 document->fileName()));
@@ -3506,7 +3612,7 @@ QString TabManager::shortestDistinctTitle(
 }
 
 QString TabManager::tabTitleForEditor(
-    MyCodeEditor* editor, bool includeStatus) const
+    MyCodeEditor* editor, const QString& workspace, QString& baseTitle) const
 {
     SharedDocument* document =
         sharedDocumentForEditor(editor);
@@ -3522,13 +3628,13 @@ QString TabManager::tabTitleForEditor(
                      .arg(views.indexOf(editor) + 1);
     }
     const QString groupingKey =
-        groupingKeyForEditor(editor);
+        groupingKeyForEditor(editor, workspace);
     if (!groupingKey.isEmpty())
         title = groupingKey + QStringLiteral(" • ") + title;
-    if (isTemporaryEditor(editor))
+    if (workspace.isEmpty())
         title = QStringLiteral("TEMP  ") + title;
 
-    if (!includeStatus) return title;
+    baseTitle = title;
     QStringList markers;
     if (document->dirty())
         markers.append(QStringLiteral("●"));
@@ -3549,60 +3655,17 @@ QString TabManager::tabTitleForEditor(
     return title;
 }
 
-QString TabManager::tabToolTipForEditor(
-    MyCodeEditor* editor) const
-{
-    SharedDocument* document =
-        sharedDocumentForEditor(editor);
-    if (!document)
-        return QStringLiteral("Untitled document");
-    documentModel->refreshEditorState(editor);
-    const DocumentSnapshot snapshot =
-        documentModel->documentMetadataForEditor(
-            editor);
-    const QString workspace =
-        workspaceRootForFile(
-            document->fileName(),
-            scopedWorkspaceRoots);
-    QStringList rows;
-    rows.append(
-        document->fileName().isEmpty()
-            ? QStringLiteral("Untitled document")
-            : QDir::toNativeSeparators(
-                  document->fileName()));
-    rows.append(
-        QStringLiteral("Module: %1")
-            .arg(snapshot.currentModuleName.isEmpty()
-                     ? QStringLiteral("—")
-                     : snapshot.currentModuleName));
-    rows.append(
-        QStringLiteral("Workspace: %1")
-            .arg(workspace.isEmpty()
-                     ? QStringLiteral("—")
-                     : QDir::toNativeSeparators(
-                           workspace)));
-    if (workspace.isEmpty())
-        rows.append(tr("TEMP — outside all open workspaces; saves to the original file"));
-    return rows.join(QLatin1Char('\n'));
-}
-
 QString TabManager::groupingKeyForEditor(
-    MyCodeEditor* editor) const
+    MyCodeEditor* editor, const QString& workspace) const
 {
     if (!editor || groupingMode == TabGroupingMode::None)
         return QString();
-    const DocumentSnapshot snapshot =
-        documentModel->documentMetadataForEditor(
-            editor);
     if (groupingMode == TabGroupingMode::Module) {
+        const auto snapshot = documentModel->documentMetadataForEditor(editor);
         return snapshot.currentModuleName.isEmpty()
             ? QStringLiteral("(no module)")
             : snapshot.currentModuleName;
     }
-    const QString workspace =
-        workspaceRootForFile(
-            snapshot.fileName,
-            scopedWorkspaceRoots);
     return workspace.isEmpty()
         ? QStringLiteral("(external)")
         : QFileInfo(workspace).fileName();
@@ -3614,10 +3677,16 @@ void TabManager::applyTabGrouping()
         return;
     }
     const QScopedValueRollback<bool> groupingGuard(groupingTabs, true);
+    const WorkspaceOwnerLookup owners(scopedWorkspaceRoots);
+    struct SortKey {
+        bool temporary;
+        QString group;
+    };
     for (QTabWidget* group :
          splitController->groups()) {
         QList<MyCodeEditor*> ordered;
         QList<int> editorSlots;
+        QHash<MyCodeEditor*, SortKey> sortKeys;
         for (int index = 0;
              index < group->count();
              ++index) {
@@ -3626,22 +3695,22 @@ void TabManager::applyTabGrouping()
                         group->widget(index))) {
                 ordered.append(editor);
                 editorSlots.append(index);
+                const auto* document = sharedDocumentForEditor(editor);
+                const auto file = document ? document->fileName() : QString();
+                const QString workspace = owners.ownerForFile(file);
+                sortKeys.insert(editor, {document && workspace.isEmpty(), groupingKeyForEditor(editor, workspace)});
             }
         }
         std::stable_sort(
             ordered.begin(),
             ordered.end(),
-            [this](MyCodeEditor* left,
+            [&sortKeys](MyCodeEditor* left,
                    MyCodeEditor* right) {
-                const bool leftTemporary = isTemporaryEditor(left);
-                const bool rightTemporary = isTemporaryEditor(right);
-                if (leftTemporary != rightTemporary) return !leftTemporary;
-                if (groupingMode == TabGroupingMode::None) return false;
-                return groupingKeyForEditor(left)
-                    .compare(
-                        groupingKeyForEditor(right),
-                        Qt::CaseInsensitive)
-                    < 0;
+                const auto a = sortKeys.constFind(left);
+                const auto b = sortKeys.constFind(right);
+                if (a->temporary != b->temporary)
+                    return !a->temporary;
+                return a->group.compare(b->group, Qt::CaseInsensitive) < 0;
             });
         const QSignalBlocker blocker(group);
         for (int target = 0;
@@ -3661,7 +3730,7 @@ void TabManager::applyTabGrouping()
             if (!group->isTabVisible(index)) continue;
             auto* editor = qobject_cast<MyCodeEditor*>(group->widget(index));
             if (!editor) continue;
-            if (isTemporaryEditor(editor)) {
+            if (sortKeys.value(editor).temporary) {
                 if (firstTemporary < 0 && hasWorkspaceTab) firstTemporary = index;
             } else hasWorkspaceTab = true;
         }
@@ -3709,9 +3778,12 @@ void TabManager::handleCurrentTabChanged(
     if (editor || qobject_cast<WebDocumentPage*>(page) || qobject_cast<PdfDocumentPage*>(page) || qobject_cast<AssociatedBlockPage*>(page))
         setContextPage(page);
     if (editor) {
-        if (!changingWorkspaceScope && !isTemporaryEditor(editor)) {
-            const QString owner = workspaceForFile(getDocumentForEditor(editor).fileName);
-            lastWorkspaceEditors.insert(identityKey(owner), editor);
+        if (!changingWorkspaceScope) {
+            const auto* document = sharedDocumentForEditor(editor);
+            const QString owner = workspaceForFile(document ? document->fileName()
+                : documentModel->documentMetadataForEditor(editor).fileName);
+            if (!document || !owner.isEmpty())
+                lastWorkspaceEditors.insert(identityKey(owner), editor);
         }
         editor->refreshSemanticPresentation();
         documentModel->refreshEditorState(editor);

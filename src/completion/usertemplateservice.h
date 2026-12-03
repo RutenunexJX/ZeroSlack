@@ -94,20 +94,31 @@ public:
     void clear() const;
 
 private:
+    struct SourceVersions {
+        QString bundled;
+        QString global;
+        QString workspace;
+        bool operator==(const SourceVersions&) const = default;
+    };
+    struct CachedLayer {
+        QString version;
+        QList<UserTemplateRecord> records;
+    };
     QString globalTemplateFilePath;
     QString workspaceTemplateFilePath;
     QString bundledTemplateFilePath;
-    mutable QString cachedFileVersion;
+    mutable SourceVersions cachedVersions;
     mutable UserTemplateLoadReport cachedReport;
     mutable UserTemplateLoadReport lastLoadReport;
-    mutable QList<UserTemplateRecord> cachedBundledRecords, cachedGlobalRecords, cachedWorkspaceRecords;
+    mutable CachedLayer bundledLayer, globalLayer, workspaceLayer;
     mutable QList<CodeTemplateItem> cachedCatalog;
     mutable bool cacheValid = false;
     mutable quint64 revision = 0;
     mutable quint64 fileReads = 0;
     void ensureLoaded() const;
     void resetScopeCache();
-    QString fileVersion() const;
+    SourceVersions sourceVersions() const;
+    UserTemplateLoadReport loadCatalog(const SourceVersions& before, bool forceRead) const;
     UserTemplateSaveReport updateRecords(bool workspace, quint64 expectedRevision,
         const QString& expectedStorageRevision,
         const std::function<void(QList<UserTemplateRecord>&)>& update) const;

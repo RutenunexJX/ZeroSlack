@@ -83,7 +83,7 @@ private:
     struct ViewBinding {
         QPointer<MyCodeEditor> editor;
         SharedDocumentViewState state;
-        QList<QMetaObject::Connection> connections;
+        QMetaObject::Connection destroyedConnection;
     };
 
     QHash<MyCodeEditor*, ViewBinding> viewBindings;
@@ -92,7 +92,6 @@ private:
 
     void applyViewState(MyCodeEditor* editor,
                         const SharedDocumentViewState& state) const;
-    void disconnectViewBinding(ViewBinding* binding);
     void setFileIdentity(const QString& documentId,
                          const QString& fileName);
 };

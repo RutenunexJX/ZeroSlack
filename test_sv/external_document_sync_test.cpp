@@ -820,6 +820,10 @@ int main(int argc, char** argv)
         junctionLocalEdit.insertText(
             QStringLiteral(
                 "// local junction edit\n"));
+        const QSet<QString> expectedDirtyRoots{junctionAliasDirectory, junctionTargetDirectory};
+        expect("dirty workspace badges recognize the Junction and its physical target",
+               junctionManager.workspacesWithUnsavedChanges(
+                   {junctionAliasDirectory, junctionTargetDirectory, QString()}) == expectedDirtyRoots);
         const QString junctionDiskConflictText =
             longFixture(
                 QStringLiteral(

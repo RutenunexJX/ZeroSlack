@@ -4,9 +4,12 @@
 #include <QObject>
 #include <QList>
 #include <QPointer>
+#include <QString>
 #include <functional>
+#include <memory>
 
 class QTabBar;
+class QMenu;
 class QWidget;
 class WorkspaceManager;
 class WorkspaceSessionCoordinator;
@@ -22,10 +25,17 @@ private:
     bool eventFilter(QObject* object, QEvent* event) override;
     void refresh();
     void showContextMenu(QTabBar* bar, const QPoint& point);
-    void requestWorkspace(const QString& path, bool close);
+    void requestWorkspace(const QString& path, bool close, QMenu* menu = nullptr, QTabBar* arrowBar = nullptr);
     QPointer<WorkspaceManager> workspaces;
     QPointer<TabManager> tabs;
     QPointer<WorkspaceSessionCoordinator> sessions;
     std::function<void()> openWorkspace;
     QList<QPointer<QTabBar>> bars;
+    QString pressedActiveWorkspace;
+    struct ArrowNavigation {
+        QPointer<QTabBar> bar;
+        QString path;
+    };
+    QPointer<QTabBar> arrowSource;
+    std::weak_ptr<ArrowNavigation> queuedArrows;
 };

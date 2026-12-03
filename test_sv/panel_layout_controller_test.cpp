@@ -9,7 +9,9 @@
 #include <QApplication>
 #include <QDockWidget>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QMainWindow>
+#include <QPixmap>
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QStackedWidget>
@@ -243,15 +245,6 @@ void verifyClickAndShortcutBehavior(DrawerHarness& harness)
               && harness.controller->activeBottomPanelId()
                      == QStringLiteral("activity"),
           "Ctrl+J restores the last used panel");
-}
-
-QString cssColor(const QColor& color)
-{
-    return QStringLiteral("rgba(%1, %2, %3, %4)")
-        .arg(color.red())
-        .arg(color.green())
-        .arg(color.blue())
-        .arg(color.alpha());
 }
 
 void verifyClickGeometryStability(DrawerHarness& harness)
@@ -600,20 +593,32 @@ void verifyBadgesAndTheme(DrawerHarness& harness)
     ApplicationThemeManager& themeManager =
         ApplicationThemeManager::instance();
     const ThemeMode originalMode = themeManager.mode();
-    themeManager.setMode(ThemeMode::Dark);
-    QApplication::processEvents();
-    QWidget* drawerRoot = harness.controller->tabStrip()->parentWidget();
-    check(harness.controller->tabStrip()->isVisible()
-              && panelGroup(harness,"problems")->tabBar()->devicePixelRatioF() > 0.0
-              && drawerRoot->styleSheet().contains(
-                     cssColor(InsightVisualStyle::theme(
-                         ThemeMode::Dark).surface.panel)),
+    QWidget* strip = harness.controller->tabStrip();
+    const auto showsSurface = [&](ThemeMode mode) {
+        themeManager.setMode(mode);
+        QApplication::processEvents();
+        const QImage image = strip->grab().toImage();
+        // The strip's six-pixel left margin is exposed next to the tab controls.
+        const QPoint sample(qRound(2 * image.devicePixelRatio()), image.height() / 2);
+        if (!image.rect().contains(sample)) return false;
+        const QColor pixel = image.pixelColor(sample);
+        const QColor expected = InsightVisualStyle::workspaceRegionColors(QStringLiteral("bottom"), mode).surface;
+        std::cout << "bottom strip " << (mode == ThemeMode::Dark ? "dark" : "light")
+                  << " rendered " << pixel.name(QColor::HexArgb).toStdString()
+                  << " expected " << expected.name(QColor::HexArgb).toStdString()
+                  << " red16 rendered=" << pixel.rgba64().red()
+                  << " token=" << expected.rgba64().red() << '\n';
+        // The stylesheet and the captured image both use eight-bit RGBA channels.
+        return pixel.rgba() == expected.rgba();
+    };
+    const QColor light = InsightVisualStyle::workspaceRegionColors(QStringLiteral("bottom"), ThemeMode::Light).surface;
+    const QColor dark = InsightVisualStyle::workspaceRegionColors(QStringLiteral("bottom"), ThemeMode::Dark).surface;
+    check(showsSurface(ThemeMode::Light) && light.rgba() != dark.rgba(),
+          "visible bottom strip starts with the light workspace region surface");
+    check(showsSurface(ThemeMode::Dark) && strip->isVisible()
+              && panelGroup(harness,"problems")->tabBar()->devicePixelRatioF() > 0.0,
           "actual dark-theme changes refresh and keep drawer controls available");
-    themeManager.setMode(ThemeMode::Light);
-    QApplication::processEvents();
-    check(drawerRoot->styleSheet().contains(
-              cssColor(InsightVisualStyle::theme(
-                  ThemeMode::Light).surface.panel)),
+    check(showsSurface(ThemeMode::Light),
           "light theme restores semantic drawer tokens");
     themeManager.setMode(originalMode);
 }

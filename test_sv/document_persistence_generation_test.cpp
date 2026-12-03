@@ -155,7 +155,7 @@ private slots:
         QTabWidget widget; TabManager tabs(&widget);
         WorkspaceSessionUiState ui; ui.navigationFilesQuery = "current";
         WorkspaceSessionUiBridge bridge;
-        bridge.captureUiState = [&](bool) { return ui; };
+        bridge.captureUiState = [&](bool, const QList<WorkspaceSessionTabState>&) { return ui; };
         bridge.restoreUiState = [&](const auto& restored, bool) { ui = restored; return WorkspaceSessionUiRestoreResult{}; };
         WorkspaceSessionCoordinator coordinator(&manager, &tabs, nullptr, bridge, store);
         coordinator.setRestoreOnActivation(false);
@@ -270,7 +270,7 @@ private slots:
         WorkspaceSessionUiState ui; ui.navigationFilesQuery = "current";
         int restores = 0;
         WorkspaceSessionUiBridge bridge;
-        bridge.captureUiState = [&](bool) { return ui; };
+        bridge.captureUiState = [&](bool, const QList<WorkspaceSessionTabState>&) { return ui; };
         bridge.restoreUiState = [&](const auto& restored, bool) { ui = restored; ++restores; return WorkspaceSessionUiRestoreResult{}; };
         WorkspaceSessionCoordinator coordinator(&manager, &tabs, nullptr, bridge, store);
         coordinator.setRestoreOnActivation(false);

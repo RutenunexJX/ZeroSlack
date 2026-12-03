@@ -68,7 +68,11 @@ void MainWindow::configureSignalTracePanel(SignalTracePanel* panel)
 
 void MainWindow::updateSignalTraceContext()
 {
-    const auto source=activeLiveInsightToolContext(false);
+    updateSignalTraceContext(activeLiveInsightToolContext(false));
+}
+
+void MainWindow::updateSignalTraceContext(const LiveInsightToolContext& source)
+{
     SignalTraceContext context{source.workspaceId,source.projectId,source.instancePath,SemanticIndex::getInstance()->snapshotToken()};
     if (analysisScheduler && workspaceManager)
         context.preview = analysisScheduler->workspaceTracePreview(workspaceManager->projectSnapshot());
@@ -78,7 +82,7 @@ void MainWindow::updateSignalTraceContext()
     }
     QSet<QString> opened;
     if(tabManager)for(auto* editor:tabManager->openEditors()){
-        const auto document=tabManager->getDocumentForEditor(editor);
+        const auto document=tabManager->getDocumentModel()->documentMetadataForEditor(editor);
         if(document.fileName.isEmpty())continue;opened.insert(document.fileName);
         const auto* shared=tabManager->sharedDocumentForEditor(editor);
         const quint64 revision=shared ? shared->textRevision() : quint64(qMax(0,document.textVersion));

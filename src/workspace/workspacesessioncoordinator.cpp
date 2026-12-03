@@ -118,7 +118,7 @@ WorkspaceSessionCoordinator::captureSessionState() const
     }
     if (uiBridge.captureUiState) {
         state.ui =
-            uiBridge.captureUiState(rememberPanelState);
+            uiBridge.captureUiState(rememberPanelState, state.tabs);
     }
     if (tabManager) {
         state.ui.tabGroupingMode =
@@ -153,6 +153,12 @@ bool WorkspaceSessionCoordinator::saveSession(bool showStatusMessage)
 
 WorkspaceSessionSaveOutcome WorkspaceSessionCoordinator::saveSessionResult(bool showStatusMessage)
 {
+    return saveCurrentSession(showStatusMessage, false);
+}
+
+WorkspaceSessionSaveOutcome WorkspaceSessionCoordinator::saveCurrentSession(
+    bool showStatusMessage, bool rememberLiveUi)
+{
     if (!workspaceManager || !workspaceManager->isWorkspaceOpen()) {
         if (showStatusMessage) {
             showStatus(
@@ -172,13 +178,19 @@ WorkspaceSessionSaveOutcome WorkspaceSessionCoordinator::saveSessionResult(bool 
     }
 
     const QString rootKey = workspaceRootKey(workspaceRoot);
-    if (cleanWorkspaceRoots.contains(rootKey)) {
-        if (!showStatusMessage)
-            return publishSaveOutcome({WorkspaceSessionSaveStatus::Skipped, workspaceRoot,
-                QStringLiteral("Session was explicitly cleared; automatic save is suppressed.")});
+    const bool suppressed = !showStatusMessage && cleanWorkspaceRoots.contains(rootKey);
+    if (showStatusMessage)
         cleanWorkspaceRoots.remove(rootKey);
+
+    if (!suppressed || (rememberLiveUi && uiBridge.captureUiState)) {
+        const auto state = captureSessionState();
+        if (rememberLiveUi && uiBridge.captureUiState)
+            liveWorkspaceUi.insert(rootKey, state.ui);
+        if (!suppressed)
+            return persistSession(state, showStatusMessage);
     }
-    return persistSession(captureSessionState(), showStatusMessage);
+    return publishSaveOutcome({WorkspaceSessionSaveStatus::Skipped, workspaceRoot,
+        QStringLiteral("Session was explicitly cleared; automatic save is suppressed.")});
 }
 
 WorkspaceSessionSaveOutcome WorkspaceSessionCoordinator::persistSession(
@@ -475,10 +487,7 @@ void WorkspaceSessionCoordinator::noteSessionAvailability()
 bool WorkspaceSessionCoordinator::saveBeforeWorkspaceTransition()
 {
     cancelScheduledSave();
-    if (workspaceManager && workspaceManager->isWorkspaceOpen() && uiBridge.captureUiState)
-        liveWorkspaceUi.insert(workspaceRootKey(workspaceManager->getWorkspacePath()),
-                               captureSessionState().ui);
-    return saveSessionResult(false).status != WorkspaceSessionSaveStatus::Failed;
+    return saveCurrentSession(false, true).status != WorkspaceSessionSaveStatus::Failed;
 }
 
 bool WorkspaceSessionCoordinator::openWorkspace(

@@ -210,6 +210,7 @@ public:
     QString workspaceForFile(const QString& fileName) const;
     bool isTemporaryEditor(MyCodeEditor* editor) const;
     bool workspaceHasUnsavedChanges(const QString& workspaceRoot) const;
+    QSet<QString> workspacesWithUnsavedChanges(const QStringList& workspaceRoots) const;
     QString temporaryRecoveryWorkspace() const;
     bool closeTabsInWorkspace(const QString& workspaceRoot);
     bool hasUnsavedChanges() const;
@@ -256,6 +257,7 @@ public:
     QList<WorkspaceSessionTabState> workspaceSessionTabs(
         const QString& workspaceRoot) const;
     QJsonObject workspaceSessionPageLayout(const QString& workspaceRoot) const;
+    QJsonObject workspaceSessionPageLayout(const QList<WorkspaceSessionTabState>& tabs) const;
     QStringList restoreWorkspaceSessionTabs(
         const QString& workspaceRoot,
         const QList<WorkspaceSessionTabState>& tabs,
@@ -453,11 +455,11 @@ private:
     void observeDocument(SharedDocument* document, const DocumentFileReadResult* initialFile = nullptr);
     void updateTitlesForDocument(SharedDocument* document);
     void updateAllTabTitles();
+    void updateTabTitleForWorkspace(MyCodeEditor* editor, SharedDocument* document, const QString& workspace);
     QString shortestDistinctTitle(
         const QString& fileName) const;
-    QString tabTitleForEditor(MyCodeEditor* editor, bool includeStatus = true) const;
-    QString tabToolTipForEditor(MyCodeEditor* editor) const;
-    QString groupingKeyForEditor(MyCodeEditor* editor) const;
+    QString tabTitleForEditor(MyCodeEditor* editor, const QString& workspace, QString& baseTitle) const;
+    QString groupingKeyForEditor(MyCodeEditor* editor, const QString& workspace) const;
     void applyTabGrouping();
     void handleCurrentTabChanged(QTabWidget* group, int index);
     void handleTabAction(const QString& actionId,

@@ -170,7 +170,8 @@ private:
             if (entry.wanted && !entry.popupOnly && needed > available) spill = true;
             const bool inPopup = entry.popupOnly || spill;
             const bool moving = widget->parentWidget() != (inPopup ? popup : this);
-            const bool focused = widget == QApplication::focusWidget() || widget->isAncestorOf(QApplication::focusWidget());
+            QWidget* focus = QApplication::focusWidget();
+            const bool focused = widget == focus || widget->isAncestorOf(focus);
             const int index = inPopup ? popupIndex++ : inlineIndex++;
             auto* destination = inPopup ? static_cast<QBoxLayout*>(popupLayout) : row;
             if (moving || destination->indexOf(widget) != index) {
@@ -180,8 +181,13 @@ private:
             }
             if (moving) {
                 widget->setVisible(entry.wanted);
-                if (focused && inPopup) { movedFocus = widget; more->setFocus(Qt::OtherFocusReason); }
-                else if (!inPopup && movedFocus == widget && more->hasFocus()) { widget->setFocus(Qt::OtherFocusReason); movedFocus.clear(); }
+                if (focused && inPopup) {
+                    movedFocus = focus;
+                    more->setFocus(Qt::OtherFocusReason);
+                } else if (!inPopup && movedFocus && (widget == movedFocus || widget->isAncestorOf(movedFocus))) {
+                    if (more->hasFocus()) movedFocus->setFocus(Qt::OtherFocusReason);
+                    movedFocus.clear();
+                }
             }
             if (!entry.wanted) continue;
             if (inPopup) hasOverflow = true;

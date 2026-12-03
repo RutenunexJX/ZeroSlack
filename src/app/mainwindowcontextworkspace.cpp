@@ -397,7 +397,7 @@ LiveInsightToolContext MainWindow::activeLiveInsightToolContext(bool includeDocu
     context.rootIdentity=editor->hierarchyInstanceContext().rootIdentity;
     context.configurationIdentity=editor->hierarchyInstanceContext().configurationIdentity;
     const DocumentSnapshot document =
-        tabManager->contextDocumentMetadata();
+        tabManager->getDocumentModel()->documentMetadataForEditor(editor);
     context.documentId = document.documentId.trimmed();
     if (context.documentId.isEmpty())
         context.documentId = document.fileName.trimmed();
@@ -642,7 +642,8 @@ bool MainWindow::beginLiveInsightTargetPick(
 
 void MainWindow::requestLiveInsightUpdates()
 {
-    updateSignalTraceContext();
+    const LiveInsightToolContext context = activeLiveInsightToolContext(false);
+    updateSignalTraceContext(context);
     if (!liveInsightSession || !tabManager)
         return;
     // Each fixed/pinned/detached graph owns its own request stream. Refresh
@@ -665,31 +666,13 @@ void MainWindow::requestLiveInsightUpdates()
         return;
     }
 
-    const DocumentSnapshot document =
-        tabManager->contextDocumentMetadata();
-    SharedDocument* sharedDocument =
-        tabManager->sharedDocumentForEditor(editor);
-    // Scheduling uses identity, revision and scope only. The visible tool's
-    // context resolver captures text when the debounced request is executed.
-    const LiveInsightToolContext context =
-        activeLiveInsightToolContext(false);
-    const QString workspaceId = !context.workspaceRoot.isEmpty()
-        ? QDir::cleanPath(context.workspaceRoot)
-        : QStringLiteral("standalone");
-    QString documentId = document.documentId.trimmed();
-    if (documentId.isEmpty())
-        documentId = document.fileName.trimmed();
+    QString documentId = context.documentId;
     if (documentId.isEmpty()) {
         documentId = QStringLiteral("untitled:%1")
             .arg(reinterpret_cast<quintptr>(editor),
                  0,
                  16);
     }
-    const quint64 documentRevision = sharedDocument
-        ? sharedDocument->textRevision()
-        : static_cast<quint64>(qMax(0, document.textVersion));
-    const quint64 semanticRevision =
-        SemanticIndex::getInstance()->snapshotToken().revision;
     const QString baseContextKey =
         QStringLiteral("%1|%2|%3|%4:%5")
             .arg(context.moduleName,
@@ -703,10 +686,10 @@ void MainWindow::requestLiveInsightUpdates()
              LiveInsightKind::Hotspot}) {
         LiveInsightRequestKey key;
         key.kind = kind;
-        key.workspaceId = workspaceId;
+        key.workspaceId = context.workspaceId;
         key.documentId = documentId;
-        key.documentRevision = documentRevision;
-        key.semanticRevision = semanticRevision;
+        key.documentRevision = context.documentRevision;
+        key.semanticRevision = context.semanticRevision;
         key.contextKey = QStringLiteral("%1|%2")
             .arg(liveInsightKindId(kind), baseContextKey);
 

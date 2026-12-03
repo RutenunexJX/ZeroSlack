@@ -294,11 +294,26 @@ QStringList EditorSplitController::restorePageLayout(const QJsonObject& layout)
     }
     for (const auto& [guard, state] : leaves) {
         if (!guard) continue;
+        const auto pageNames = state.value("pages").toArray();
+        const auto selection = state.value("current").toString();
+        const bool hasResidentSelection = guard->indexOf(pageById(selection)) >= 0
+            && pageNames.contains(selection);
         int index = 0;
-        for (const auto& name : state.value("pages").toArray()) {
+        for (const auto& name : pageNames) {
             const auto identity = name.toString(); auto* page = pageById(identity);
             if (!page || restoredPages.contains(identity)) continue;
             restoredPages.insert(identity);
+            const int currentIndex = guard->indexOf(page);
+            if (hasResidentSelection && currentIndex >= 0) {
+                // The saved selection is applied after placement. Publishing every
+                // resident tab here would activate its editor during the restore.
+                if (currentIndex != index) {
+                    const QSignalBlocker block(guard.data());
+                    guard->tabBar()->moveTab(currentIndex, index);
+                }
+                ++index;
+                continue;
+            }
             if (!groupForPage(page) && !restorePage(page, guard, false)) continue;
             movePage(page, guard, index++);
         }

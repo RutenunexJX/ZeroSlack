@@ -504,10 +504,12 @@ void clampSelectionsToDocument(
     const int docEnd = (docLen > 0) ? docLen - 1 : 0;
     for (auto& selection : selections) {
         QTextCursor& cursor = selection.cursor;
-        const int pos = qBound(0, cursor.position(), docEnd);
-        const int anchor = qBound(0, cursor.anchor(), docEnd);
-        cursor.setPosition(anchor);
-        cursor.setPosition(pos, QTextCursor::KeepAnchor);
+        const int pos = cursor.position();
+        const int anchor = cursor.anchor();
+        if (pos < 0 || pos > docEnd || anchor < 0 || anchor > docEnd) {
+            cursor.setPosition(qBound(0, anchor, docEnd));
+            cursor.setPosition(qBound(0, pos, docEnd), QTextCursor::KeepAnchor);
+        }
     }
 }
 

@@ -286,6 +286,49 @@ private slots:
 #endif
     }
 
+    void dirtyWorkspaceSetUsesDeepestRootAndPreservesRequestedSpelling()
+    {
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const QString outer = files.filePath("outer");
+        const QString inner = outer + "/inner";
+        const QString outside = files.filePath("outside.txt");
+        const QString alternate = inner + "/.";
+        QVERIFY(write(outer + "/file.txt", "outer\n"));
+        QVERIFY(write(inner + "/file.txt", "inner\n"));
+        QVERIFY(write(outside, "temporary\n"));
+        MainWindow window;
+        window.workspaceManager->setRecentWorkspacePersistenceEnabledForTesting(false);
+        auto* sessions = window.findChild<WorkspaceSessionCoordinator*>();
+        auto* tabs = window.tabManager.get();
+        tabs->setCrashRecoveryService(std::make_unique<CrashRecoveryService>(files.filePath("recovery")));
+        QVERIFY(sessions);
+        QVERIFY(sessions->openWorkspace(outer));
+        QVERIFY(tabs->openFileInTab(outer + "/file.txt"));
+        auto* outerEditor = tabs->getCurrentEditor();
+        QVERIFY(outerEditor);
+        QVERIFY(sessions->openWorkspace(inner));
+        QVERIFY(tabs->openFileInTab(inner + "/file.txt"));
+        auto* innerEditor = tabs->getCurrentEditor();
+        QVERIFY(innerEditor);
+        const QStringList roots{outer, inner, alternate, QString()};
+        QVERIFY(tabs->workspacesWithUnsavedChanges(roots).isEmpty());
+        innerEditor->insertPlainText("new");
+        QSet<QString> expected{inner, alternate};
+        QCOMPARE(tabs->workspacesWithUnsavedChanges(roots), expected);
+        outerEditor->insertPlainText("modified");
+        expected.insert(outer);
+        QCOMPARE(tabs->workspacesWithUnsavedChanges(roots), expected);
+        QVERIFY(tabs->openFileInTab(outside));
+        tabs->getCurrentEditor()->insertPlainText("unsaved");
+        expected.insert(QString());
+        QCOMPARE(tabs->workspacesWithUnsavedChanges(roots), expected);
+        QVERIFY(tabs->saveCurrentTab());
+        QVERIFY(tabs->saveSharedDocument(tabs->sharedDocumentForEditor(outerEditor)));
+        QVERIFY(tabs->saveSharedDocument(tabs->sharedDocumentForEditor(innerEditor)));
+        QVERIFY(tabs->workspacesWithUnsavedChanges(roots).isEmpty());
+    }
+
     void unsavedWorkspaceCaptionsFollowDocumentChanges()
     {
         QTemporaryDir files;
@@ -361,6 +404,8 @@ private slots:
         auto* title = window.findChild<QWidget*>("workspaceTitleBar"); QVERIFY(title);
         auto* brand = window.findChild<QLabel*>("workspaceFilePath"); QVERIFY(brand);
         auto* open = window.findChild<QToolButton*>("openWorkspaceButton"); QVERIFY(open);
+        auto* more = title->findChild<QToolButton*>("titlebarMore"); QVERIFY(more && more->menu());
+        auto* menu = more->menu();
         window.workspaceManager->setRecentWorkspacePersistenceEnabledForTesting(false);
         QStringList paths;
         for (int i = 0; i < count; ++i) {
@@ -369,7 +414,16 @@ private slots:
         }
         QCOMPARE(bar->count(), count);
         window.setWindowTitle(QStringLiteral("ZeroSlack — %1").arg(QLatin1String(APP_VERSION)));
-        for (int width : {1050, 760, 600}) {
+        window.resize(1700, 660);
+        window.activateWindow();
+        QTRY_VERIFY(window.isActiveWindow() && bar->isVisible() && bar->window() == &window);
+        bar->setFocus(Qt::TabFocusReason);
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(bar));
+        window.resize(600, 660);
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(more));
+        window.resize(1700, 660);
+        QTRY_COMPARE(QApplication::focusWidget(), static_cast<QWidget*>(bar));
+        for (int width : {1700, 1050, 760, 600}) {
             const auto theme = dark ? ThemeMode::Dark : ThemeMode::Light;
             // Construction and workspace activation can restore theme settings.
             ApplicationThemeManager::instance().setMode(theme);
@@ -382,26 +436,24 @@ private slots:
             QVERIFY(brand->width() >= brand->sizeHint().width());
             QVERIFY(brand->visibleRegion().contains(brand->rect()));
             const QRect brandRect(brand->mapTo(&window, QPoint()), brand->size());
-            const QRect stripRect(strip->mapTo(&window, QPoint()), strip->size());
+            const bool inPopup = menu->isAncestorOf(strip);
+            if (width == 1700) QVERIFY(!inPopup);
+            if (width == 600) QVERIFY(inPopup);
+            QWidget* entry = inPopup ? static_cast<QWidget*>(more) : strip;
+            QVERIFY(entry->isVisible());
+            const QRect entryRect(entry->mapTo(&window, QPoint()), entry->size());
             QVERIFY(title->geometry().contains(brandRect));
-            QVERIFY(brandRect.right() < stripRect.left());
+            QVERIFY(title->geometry().contains(entryRect));
+            QVERIFY(brandRect.right() < entryRect.left());
+            if (inPopup) {
+                QVERIFY(!strip->isVisible());
+                QCOMPARE(window.childAt(entryRect.center()), static_cast<QWidget*>(more));
+            }
             const QString evidence = qEnvironmentVariable("ZEROSLACK_UI_EVIDENCE_DIR");
             if (!evidence.isEmpty()) {
                 QDir().mkpath(evidence);
                 QVERIFY(window.grab().save(evidence + QString("/workspaces-%1-%2-%3.png")
                     .arg(count).arg(dark ? "dark" : "light").arg(width)));
-            }
-            for (auto* scroll : bar->findChildren<QToolButton*>())
-                QVERIFY2(!scroll->isVisible(), "2/3 workspace icons must fit without overflow arrows");
-            for (int i = 0; i < count; ++i) {
-                const QRect rect = bar->tabRect(i);
-                QVERIFY2(bar->rect().contains(rect), "The entire tab must be inside the visible tab bar");
-                QVERIFY2(bar->visibleRegion().contains(rect.adjusted(1, 1, -1, -1)), "The tab must not be clipped");
-                const QPoint point = bar->mapTo(&window, rect.center());
-                QCOMPARE(window.childAt(point), static_cast<QWidget*>(bar));
-                QTest::mouseClick(bar, Qt::LeftButton, {}, rect.center());
-                QTRY_COMPARE(window.workspaceManager->getWorkspacePath(), paths.at(i));
-                QCOMPARE(brand->text(), QStringLiteral("ZeroSlack v%1").arg(QLatin1String(APP_VERSION)));
             }
             int controlsLeft = window.width();
             for (const auto* name : {"windowMinimizeButton", "windowMaximizeButton", "windowCloseButton"}) {
@@ -409,33 +461,213 @@ private slots:
                 const QRect rect(button->mapTo(&window, QPoint()), button->size());
                 QVERIFY(window.rect().contains(rect));
                 QVERIFY(!rect.intersects(brandRect));
-                QVERIFY(!rect.intersects(stripRect));
+                QVERIFY(!rect.intersects(entryRect));
                 QCOMPARE(window.childAt(rect.center()), static_cast<QWidget*>(button));
                 controlsLeft = qMin(controlsLeft, rect.left());
             }
-            const int stripRight = strip->mapTo(&window, strip->rect().topRight()).x();
-            QVERIFY2(controlsLeft - stripRight >= 80, "Keep a usable blank title area for dragging the window");
+            if (!inPopup) QVERIFY2(controlsLeft - entryRect.right() >= 80,
+                "Keep a usable blank title area after the inline workspace controls");
             int blankRun = 0, longestBlank = 0;
             // The fixed brand label is draggable too. The right-hand region
             // now hosts Run, Settings and editing time, not only blank space.
             auto* run = title->findChild<QAbstractButton*>("startSimulation"); QVERIFY(run);
             auto* editingTime = title->findChild<QWidget*>("editingTimeWidget"); QVERIFY(editingTime);
-            auto* accessory = editingTime->parentWidget();
-            QVERIFY(accessory && title->isAncestorOf(accessory));
-            QVERIFY(accessory->isAncestorOf(run));
+            auto* accessory = title->findChild<QWidget*>("titlebarToolbar"); QVERIFY(accessory);
+            for (auto* control : {static_cast<QWidget*>(run), editingTime}) {
+                if (control->window() == menu) {
+                    QVERIFY(more->isVisible() && menu->isAncestorOf(control));
+                } else {
+                    QCOMPARE(control->window(), static_cast<QWidget*>(&window));
+                    QVERIFY(accessory->isAncestorOf(control) && control->isVisible());
+                }
+            }
             for (int x = title->geometry().left(); x < controlsLeft; ++x) {
                 auto* hit = window.childAt(QPoint(x,title->mapTo(&window,title->rect().center()).y()));
                 bool draggable = hit == title || (hit && title->isAncestorOf(hit));
                 for (auto* widget = hit; widget && widget != title; widget = widget->parentWidget())
                     if (qobject_cast<QAbstractButton*>(widget) || qobject_cast<QLineEdit*>(widget)
-                        || widget == strip || widget == accessory) draggable = false;
+                        || widget->property("titlebarInteractiveGroup").toBool()) draggable = false;
                 blankRun = draggable ? blankRun + 1 : 0;
                 longestBlank = qMax(longestBlank,blankRun);
             }
             QVERIFY2(longestBlank >= 80,"Keep 80 contiguous pixels of draggable title area outside controls");
-            QVERIFY(open->isVisible());
+            for (int i = 0; i < count; ++i) {
+                // Switching workspaces can restore a different window size and reparent the strip.
+                auto exposeTab = [&] {
+                    if (menu->isAncestorOf(bar) && !menu->isVisible()) {
+                        if (!more->isVisible() || window.childAt(more->mapTo(&window, more->rect().center())) != more)
+                            return false;
+                        menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+                    }
+                    auto* owner = bar->window();
+                    return (owner == &window || owner == menu) && bar->isVisible()
+                        && owner->childAt(bar->mapTo(owner, bar->tabRect(i).center())) == bar;
+                };
+                QTRY_VERIFY(exposeTab());
+                const bool clickedInMenu = bar->window() == menu;
+                QVERIFY(open->isVisible());
+                for (auto* scroll : bar->findChildren<QToolButton*>())
+                    QVERIFY2(!scroll->isVisible(), "2/3 workspace icons must fit without overflow arrows");
+                const QRect rect = bar->tabRect(i);
+                QVERIFY2(bar->rect().contains(rect), "The entire tab must be inside the visible tab bar");
+                QVERIFY2(bar->visibleRegion().contains(rect.adjusted(1, 1, -1, -1)), "The tab must not be clipped");
+                QTest::mouseClick(bar, Qt::LeftButton, {}, rect.center());
+                QTRY_COMPARE(window.workspaceManager->getWorkspacePath(), paths.at(i));
+                if (clickedInMenu) QTRY_VERIFY(!menu->isVisible());
+                QCOMPARE(brand->text(), QStringLiteral("ZeroSlack v%1").arg(QLatin1String(APP_VERSION)));
+            }
         }
         ApplicationThemeManager::instance().setMode(ThemeMode::Light);
+    }
+
+    void queuedArrowNavigationCoalescesOnlyAdjacentSteps()
+    {
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        QStringList activated;
+        int blocked = 0;
+        MainWindow window;
+        window.resize(1700, 660);
+        window.show();
+        window.activateWindow();
+        const int initialWidth = window.width();
+        auto* manager = window.workspaceManager.get();
+        manager->setRecentWorkspacePersistenceEnabledForTesting(false);
+        auto* sessions = window.findChild<WorkspaceSessionCoordinator*>();
+        auto* bar = window.findChild<QTabBar*>("workspaceIconTabs");
+        QVERIFY(sessions && bar);
+        sessions->setRememberPanelState(false);
+        QStringList paths;
+        for (int i = 0; i < 4; ++i) {
+            const QString path = files.filePath(QString::number(i));
+            QVERIFY(QDir().mkpath(path) && sessions->openWorkspace(path));
+            paths.append(path);
+        }
+        QTRY_VERIFY(bar->isVisible() && bar->window() == &window);
+        bar->setFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(bar->hasFocus());
+        auto arrow = [bar](Qt::Key key) {
+            QTest::keyClick(bar, key, Qt::NoModifier, 0);
+        };
+        auto drain = [] {
+            QEventLoop loop;
+            QTimer::singleShot(0, &loop, &QEventLoop::quit);
+            loop.exec();
+        };
+        connect(manager, &WorkspaceManager::workspaceActivated, &window,
+                [&activated](int, const QString&, const QString& path) { activated.append(path); });
+        QElapsedTimer timer;
+        timer.start();
+        arrow(Qt::Key_Left);
+        arrow(Qt::Key_Left);
+        drain();
+        qInfo() << "queued arrow activations" << activated.size() << "elapsed ms" << timer.elapsed();
+        QCOMPARE(activated, QStringList{paths.at(1)});
+        QCOMPARE(bar->currentIndex(), manager->activeWorkspaceIndex());
+        QCOMPARE(bar->currentIndex(), 1);
+        QCOMPARE(window.width(), initialWidth);
+        QVERIFY(bar->isVisible() && bar->window() == &window);
+        QVERIFY(bar->hasFocus());
+
+        activated.clear();
+        arrow(Qt::Key_Left);
+        arrow(Qt::Key_Right);
+        drain();
+        QVERIFY(activated.isEmpty());
+        QCOMPARE(manager->getWorkspacePath(), paths.at(1));
+        QCOMPARE(bar->currentIndex(), 1);
+
+        arrow(Qt::Key_Right);
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->tabRect(0).center(), 0);
+        arrow(Qt::Key_Right);
+        drain();
+        QCOMPARE(activated, (QStringList{paths.at(2), paths.at(0), paths.at(1)}));
+        QCOMPARE(bar->currentIndex(), 1);
+        QCOMPARE(manager->getWorkspacePath(), paths.at(1));
+        QCOMPARE(window.width(), initialWidth);
+        QVERIFY(bar->isVisible() && bar->window() == &window);
+
+        activated.clear();
+        bar->setFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(bar->hasFocus());
+        manager->setWorkspaceTransitionGuard([&blocked] {
+            ++blocked;
+            return QStringLiteral("Wait for the active operation");
+        });
+        arrow(Qt::Key_Right);
+        arrow(Qt::Key_Right);
+        drain();
+        QCOMPARE(blocked, 1);
+        QVERIFY(activated.isEmpty());
+        QCOMPARE(bar->currentIndex(), 1);
+        QCOMPARE(manager->getWorkspacePath(), paths.at(1));
+        manager->setWorkspaceTransitionGuard({});
+
+        arrow(Qt::Key_Right);
+        QTest::mouseClick(bar, Qt::MiddleButton, {}, bar->tabRect(0).center(), 0);
+        arrow(Qt::Key_Left);
+        drain();
+        QCOMPARE(activated, (QStringList{paths.at(2), paths.at(1)}));
+        QCOMPARE(bar->count(), 3);
+        QCOMPARE(bar->tabData(bar->currentIndex()).toString(), paths.at(1));
+    }
+
+    void choosingAnOpenWorkspaceFromMore()
+    {
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const QString a = files.filePath("a"), b = files.filePath("b");
+        QVERIFY(QDir().mkpath(a) && QDir().mkpath(b));
+        int blocked = 0;
+        MainWindow window;
+        window.show();
+        window.activateWindow();
+        auto* manager = window.workspaceManager.get();
+        manager->setRecentWorkspacePersistenceEnabledForTesting(false);
+        auto* sessions = window.findChild<WorkspaceSessionCoordinator*>();
+        QVERIFY(sessions && sessions->openWorkspace(a) && sessions->openWorkspace(b));
+        auto* bar = window.findChild<QTabBar*>("workspaceIconTabs");
+        auto* more = window.findChild<QToolButton*>("titlebarMore");
+        QVERIFY(bar && more && more->menu());
+        auto* menu = more->menu();
+        const auto open = [&] {
+            more->setFocus(Qt::TabFocusReason);
+            menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+        };
+        window.resize(600, 660);
+        QTRY_VERIFY(menu->isAncestorOf(bar) && more->isVisible());
+        open();
+        QTRY_VERIFY(menu->isVisible() && bar->isVisible());
+        const int active = workspaceTab(bar, b), other = workspaceTab(bar, a);
+        QCOMPARE(active, bar->currentIndex());
+        QVERIFY(other >= 0);
+        QSignalSpy activations(manager, &WorkspaceManager::workspaceActivated);
+        QTest::mousePress(bar, Qt::LeftButton, {}, bar->tabRect(active).center());
+        QTest::mouseRelease(bar, Qt::LeftButton, {}, bar->tabRect(other).center());
+        QVERIFY(menu->isVisible());
+        QCOMPARE(manager->getWorkspacePath(), b);
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->tabRect(active).center());
+        QTRY_VERIFY(!menu->isVisible());
+        QCOMPARE(activations.count(), 0);
+        QCOMPARE(manager->getWorkspacePath(), b);
+        QTRY_VERIFY(more->hasFocus());
+
+        open();
+        QTRY_VERIFY(menu->isVisible() && bar->isVisible());
+        manager->setWorkspaceTransitionGuard([&blocked] {
+            ++blocked;
+            return QStringLiteral("Workspace busy");
+        });
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->tabRect(other).center());
+        QTRY_COMPARE(blocked, 1);
+        QCOMPARE(bar->currentIndex(), active);
+        QCOMPARE(manager->getWorkspacePath(), b);
+        QVERIFY(menu->isVisible() && bar->hasFocus());
+        manager->setWorkspaceTransitionGuard({});
+        QTest::keyClick(bar, Qt::Key_Left);
+        QTRY_COMPARE(manager->getWorkspacePath(), a);
+        QTRY_VERIFY(!menu->isVisible());
+        QCOMPARE(activations.count(), 1);
     }
 
     void explicitOpenExistingWorkspaceExpandsNavigation() {

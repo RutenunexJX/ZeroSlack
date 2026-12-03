@@ -309,12 +309,22 @@ void checkFailedSaveTransitionsAndBoundedRetries()
     QTabWidget widget; TabManager tabs(&widget);
     QByteArray geometry("state-a");
     WorkspaceSessionUiBridge bridge;
-    bridge.captureUiState = [&](bool) { WorkspaceSessionUiState state; state.mainWindowGeometry = geometry; return state; };
+    int captures = 0;
+    bridge.captureUiState = [&](bool, const QList<WorkspaceSessionTabState>&) {
+        ++captures;
+        WorkspaceSessionUiState state;
+        state.mainWindowGeometry = geometry;
+        return state;
+    };
     WorkspaceSessionCoordinator coordinator(&manager, &tabs, nullptr, bridge, store, 25);
     coordinator.setRestoreOnActivation(false);
     check(manager.openWorkspace(a), "pending A opens");
     QTest::qWait(50);
+    const int beforeTransition = captures;
     check(coordinator.openWorkspace(b), "failed session save keeps transition non-modal");
+    check(captures == beforeTransition + 1 && coordinator.pendingSaveCount() == 1
+              && coordinator.lastSaveOutcome().status == WorkspaceSessionSaveStatus::Failed,
+          "a failed transition queues the single captured state for the outgoing workspace");
     geometry = "state-b";
     coordinator.saveSession(false);
     QSignalSpy saves(&coordinator, &WorkspaceSessionCoordinator::sessionSaveFinished);
@@ -326,12 +336,16 @@ void checkFailedSaveTransitionsAndBoundedRetries()
     coordinator.clearSession();
     check(coordinator.pendingSaveCount() == 1, "clearing B cancels only B's pending snapshot");
     check(QFile::remove(blocker), "transition storage recovered");
+    const int beforeFlush = captures;
     coordinator.flushPendingSaves();
     WorkspaceSessionStateService service(store);
     check(savedGeometryMarker(service, a) == QStringLiteral("state-a")
-        && !service.sessionExists(b) && coordinator.pendingSaveCount() == 0,
+        && !service.sessionExists(b) && coordinator.pendingSaveCount() == 0 && captures == beforeFlush,
         "final flush preserves captured A and never recreates cleared B");
     check(coordinator.saveBeforeWorkspaceTransition(), "cleaned skip is a successful transition disposition");
+    check(captures == beforeFlush + 1 && !service.sessionExists(b)
+              && coordinator.lastSaveOutcome().status == WorkspaceSessionSaveStatus::Skipped,
+          "leaving a cleared workspace captures its live UI once and keeps its session cleared");
 }
 
 void checkPendingSessionReopen()
@@ -347,7 +361,7 @@ void checkPendingSessionReopen()
     tabs.setCrashRecoveryService(std::make_unique<CrashRecoveryService>(temp.filePath("recovery")));
     QByteArray geometry("old-persisted");
     WorkspaceSessionUiBridge bridge;
-    bridge.captureUiState = [&](bool) { WorkspaceSessionUiState state; state.mainWindowGeometry = geometry; return state; };
+    bridge.captureUiState = [&](bool, const QList<WorkspaceSessionTabState>&) { WorkspaceSessionUiState state; state.mainWindowGeometry = geometry; return state; };
     bridge.restoreUiState = [&](const WorkspaceSessionUiState& state, bool) {
         geometry = state.mainWindowGeometry; return WorkspaceSessionUiRestoreResult{};
     };
@@ -454,12 +468,15 @@ int main(int argc, char* argv[])
 
     WorkspaceSessionUiState liveUi;
     WorkspaceSessionUiState restoredUi;
+    int captureUiCalls = 0;
     int restoreUiCalls = 0;
     QString lastStatus;
     WorkspaceSessionUiBridge bridge;
     bridge.captureUiState =
-        [&liveUi](bool rememberPanelState) {
+        [&](bool rememberPanelState, const QList<WorkspaceSessionTabState>& tabs) {
+            ++captureUiCalls;
             WorkspaceSessionUiState state = liveUi;
+            state.pageLayout = tabManager.workspaceSessionPageLayout(tabs);
             if (!rememberPanelState) {
                 state.mainWindowGeometry.clear();
                 state.mainWindowState.clear();
@@ -513,6 +530,7 @@ int main(int argc, char* argv[])
     liveUi.panelLayout.activeBottomPanel =
         QStringLiteral("problems");
 
+    const int beforeSavingA = captureUiCalls;
     check(coordinator.saveBeforeWorkspaceTransition(),
           "coordinator saves workspace A");
     WorkspaceSessionStateService service(sessionStore);
@@ -528,6 +546,8 @@ int main(int argc, char* argv[])
                      == QByteArrayLiteral("geometry-a")
               && savedA.state.ui.navigationFilesQuery
                      == QStringLiteral("value_a")
+              && captureUiCalls == beforeSavingA + 1
+              && savedA.state.ui.pageLayout.value("pageTypes").toObject().contains(savedA.state.tabs.first().pageId)
               && savedA.state.ui.panelLayout.valid
               && savedA.state.scannedFiles
                      == QStringList{cleanPath(fileA)}
@@ -589,6 +609,12 @@ int main(int argc, char* argv[])
     liveUi.navigationFilesQuery = QStringLiteral("value_b");
     check(coordinator.saveBeforeWorkspaceTransition(),
           "coordinator saves workspace B");
+    const auto outgoingB = service.load(workspaceB);
+    const auto layoutPageTypes = outgoingB.state.ui.pageLayout.value("pageTypes").toObject();
+    check(outgoingB.loaded && outgoingB.state.tabs.size() == 1 && savedA.state.tabs.size() == 1
+              && layoutPageTypes.contains(outgoingB.state.tabs.first().pageId)
+              && !layoutPageTypes.contains(savedA.state.tabs.first().pageId),
+          "the saved layout contains the outgoing workspace's editor and excludes the other open workspace");
     check(savedGeometryMarker(service, workspaceA)
               == QStringLiteral("geometry-a-before-open-b")
               && savedGeometryMarker(service, workspaceB)

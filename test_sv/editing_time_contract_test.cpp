@@ -4,6 +4,7 @@
 #include "documenttemplatemodel.h"
 #include "editingtimeservice.h"
 #include "editingtimestore.h"
+#include "editingtimewidget.h"
 #include "editorsplitcontroller.h"
 #include "mainwindow.h"
 #include "mycodeeditor.h"
@@ -743,6 +744,35 @@ private slots:
         QVERIFY(manager.openFileInTab(file));
         QCOMPARE(timer.totalNanoseconds(), 50 * ms);
         for (auto* editor : manager.openEditors()) editor->document()->setModified(false);
+    }
+
+    void displayTicksOnlyDuringVisibleInput()
+    {
+        EditorFixture f;
+        EditingTimeWidget display(&f.timer, &f.editor);
+        display.show();
+        auto* label = display.findChild<QLabel*>("editingTimeLabel");
+        auto* ticks = display.findChild<QTimer*>(QString(), Qt::FindDirectChildrenOnly);
+        QVERIFY(label && ticks);
+        QVERIFY(!ticks->isActive());
+        f.press();
+        QVERIFY(f.timer.isActive());
+        QVERIFY(ticks->isActive());
+        f.now += 500 * ms;
+        QTRY_COMPARE(label->text(), QStringLiteral("Editing 00:00:00.5"));
+        display.hide();
+        QVERIFY(!ticks->isActive());
+        QVERIFY(f.timer.isActive());
+        f.now += 400 * ms;
+        display.show();
+        QCOMPARE(label->text(), QStringLiteral("Editing 00:00:00.9"));
+        QVERIFY(ticks->isActive());
+        f.release();
+        QVERIFY(!ticks->isActive());
+        QCOMPARE(label->accessibleName(), label->text());
+        QVERIFY(f.timer.reset());
+        QCOMPARE(label->text(), QStringLiteral("Editing 00:00:00.0"));
+        QVERIFY(!ticks->isActive());
     }
 
     void actualWindowCommandsAndVisibleReset()

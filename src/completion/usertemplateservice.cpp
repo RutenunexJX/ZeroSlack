@@ -844,7 +844,7 @@ void UserTemplateService::setBundledTemplateFilePath(const QString& path)
     const auto next = normalizePath(path);
     if (next == bundledTemplateFilePath) return;
     bundledTemplateFilePath = next;
-    cachedBundledRecords.clear();
+    bundledLayer = {};
     resetScopeCache();
 }
 
@@ -854,7 +854,7 @@ void UserTemplateService::setGlobalTemplateFilePath(const QString& filePath)
         ? defaultGlobalTemplatePath()
         : normalizePath(filePath);
     if (next == globalTemplateFilePath) return;
-    cachedGlobalRecords.clear();
+    globalLayer = {};
     globalTemplateFilePath = next; resetScopeCache();
 }
 
@@ -866,25 +866,35 @@ void UserTemplateService::setWorkspaceRoot(const QString& workspaceRoot)
 void UserTemplateService::setWorkspaceTemplateFilePath(const QString& filePath)
 {
     const auto next = normalizePath(filePath); if (next == workspaceTemplateFilePath) return;
-    cachedWorkspaceRecords.clear();
+    workspaceLayer = {};
     workspaceTemplateFilePath = next; resetScopeCache();
 }
 
 void UserTemplateService::resetScopeCache() {
-    cacheValid = false; cachedFileVersion.clear(); cachedReport = {}; lastLoadReport = {}; cachedCatalog.clear();
+    cacheValid = false; cachedReport = {}; lastLoadReport = {}; cachedCatalog.clear();
     ++revision;
 }
 
-QString UserTemplateService::fileVersion() const
+UserTemplateService::SourceVersions UserTemplateService::sourceVersions() const
 {
-    return templateFileVersion(bundledTemplateFilePath) + QLatin1Char('\n')
-        + templateFileVersion(globalTemplateFilePath) + QLatin1Char('\n') + templateFileVersion(workspaceTemplateFilePath);
+    return {templateFileVersion(bundledTemplateFilePath), templateFileVersion(globalTemplateFilePath),
+            templateFileVersion(workspaceTemplateFilePath)};
 }
 
 UserTemplateLoadReport UserTemplateService::reload() const
 {
-    const auto before = fileVersion();
-    const auto load = [&](const QString& path, UserTemplateScope scope) {
+    return loadCatalog(sourceVersions(), true);
+}
+
+UserTemplateLoadReport UserTemplateService::loadCatalog(const SourceVersions& before, bool forceRead) const
+{
+    const auto load = [&](const QString& path, UserTemplateScope scope,
+                          const QString& version, CachedLayer& layer) {
+        if (!forceRead && version == layer.version)
+            return UserTemplateLoadReport{true, layer.records, {}, {}};
+        // Keep the last good records for recovery. Reuse them as a verified
+        // read only after this source and the resulting catalog pass validation.
+        layer.version.clear();
         UserTemplateLoadReport parsed;
         fileReads += QFileInfo(path).isFile();
         const auto input = readTemplateFile(path, scope, &parsed);
@@ -894,20 +904,20 @@ UserTemplateLoadReport UserTemplateService::reload() const
         validated.valid = validated.issues.isEmpty();
         return validated;
     };
-    const auto bundled = load(bundledTemplateFilePath, UserTemplateScope::Bundled);
-    const auto global = load(globalTemplateFilePath, UserTemplateScope::Global);
-    const auto workspace = load(workspaceTemplateFilePath, UserTemplateScope::Workspace);
-    const auto nextBundled = bundled.valid ? bundled.records : cachedBundledRecords;
-    const auto nextGlobal = global.valid ? global.records : cachedGlobalRecords;
-    const auto nextWorkspace = workspace.valid ? workspace.records : cachedWorkspaceRecords;
+    const auto bundled = load(bundledTemplateFilePath, UserTemplateScope::Bundled, before.bundled, bundledLayer);
+    const auto global = load(globalTemplateFilePath, UserTemplateScope::Global, before.global, globalLayer);
+    const auto workspace = load(workspaceTemplateFilePath, UserTemplateScope::Workspace, before.workspace, workspaceLayer);
+    const auto nextBundled = bundled.valid ? bundled.records : bundledLayer.records;
+    const auto nextGlobal = global.valid ? global.records : globalLayer.records;
+    const auto nextWorkspace = workspace.valid ? workspace.records : workspaceLayer.records;
     UserTemplateLoadReport effective;
     mergeLoadedRecords(&effective, nextBundled, bundledTemplateFilePath, UserTemplateScope::Bundled);
     mergeLoadedRecords(&effective, nextGlobal, globalTemplateFilePath, UserTemplateScope::Global);
     mergeLoadedRecords(&effective, nextWorkspace, workspaceTemplateFilePath, UserTemplateScope::Workspace);
     const auto issue = OrdinaryTemplatePlanner::validate(effective.records);
     if (!issue.isEmpty()) appendIssue(&effective, storageLocation(), {}, "editor", issue);
-    cacheValid = before == fileVersion();
-    cachedFileVersion = before;
+    cacheValid = before == sourceVersions();
+    cachedVersions = before;
     if (!cacheValid) appendIssue(&effective, storageLocation(), {}, "catalog", "Template files changed during loading; no partial catalog was published.");
     // Each layer is validated as a whole. A failed layer retains its last valid
     // snapshot; a failed composition never replaces the active generation.
@@ -915,9 +925,9 @@ UserTemplateLoadReport UserTemplateService::reload() const
         const bool unchanged = effective.records.size() == cachedReport.records.size()
             && std::equal(effective.records.cbegin(), effective.records.cend(), cachedReport.records.cbegin(),
                 [](const auto& a, const auto& b) { return a.storageSource == b.storageSource && recordToJsonObject(a) == recordToJsonObject(b); });
-        cachedBundledRecords = nextBundled;
-        cachedGlobalRecords = nextGlobal;
-        cachedWorkspaceRecords = nextWorkspace;
+        bundledLayer = {bundled.valid ? before.bundled : QString(), nextBundled};
+        globalLayer = {global.valid ? before.global : QString(), nextGlobal};
+        workspaceLayer = {workspace.valid ? before.workspace : QString(), nextWorkspace};
         cachedReport = effective; cachedReport.valid = true;
         cachedCatalog.clear();
         for (const auto& record : effective.records)
@@ -937,7 +947,9 @@ UserTemplateLoadReport UserTemplateService::reload() const
 
 void UserTemplateService::ensureLoaded() const
 {
-    if (!cacheValid || cachedFileVersion != fileVersion()) reload();
+    const auto versions = sourceVersions();
+    if (!cacheValid || cachedVersions != versions)
+        loadCatalog(versions, false);
 }
 
 UserTemplateLoadReport UserTemplateService::loadReport() const { ensureLoaded(); return lastLoadReport; }
@@ -994,7 +1006,7 @@ UserTemplateSaveReport UserTemplateService::setRecords(const QList<UserTemplateR
     if (!lock.tryLock(0)) { report.failureReason = "Another operation is updating Templates. Retry after it finishes."; return report; }
     ensureLoaded();
     report = validateRecords(inputRecords);
-    validateOrdinaryWrite(&report, false, globalTemplateFilePath, workspaceTemplateFilePath, cachedBundledRecords, bundledTemplateFilePath);
+    validateOrdinaryWrite(&report, false, globalTemplateFilePath, workspaceTemplateFilePath, bundledLayer.records, bundledTemplateFilePath);
     if (report.valid && !writeRecordsToJsonFile(globalTemplateFilePath, report.records, &report.failureReason)) report.valid = false;
     if (report.valid) cacheValid = false;
     return report;
@@ -1126,7 +1138,7 @@ UserTemplateSaveReport UserTemplateService::updateRecords(bool workspace, quint6
     if (!loaded.issues.isEmpty()) return loaded;
     update(next);
     auto report = validateRecordsForSave(next, path);
-    validateOrdinaryWrite(&report, workspace, globalTemplateFilePath, workspaceTemplateFilePath, cachedBundledRecords, bundledTemplateFilePath);
+    validateOrdinaryWrite(&report, workspace, globalTemplateFilePath, workspaceTemplateFilePath, bundledLayer.records, bundledTemplateFilePath);
     if (report.valid && !writeRecordsToJsonFile(path, report.records, &report.failureReason)) report.valid = false;
     if (report.valid) cacheValid = false;
     return report;
@@ -1138,12 +1150,12 @@ UserTemplateSaveReport UserTemplateService::saveRecord(const UserTemplateRecord&
     ensureLoaded();
     auto record = input;
     if (record.bundledId.isEmpty()) {
-        auto bundled = std::find_if(cachedBundledRecords.cbegin(), cachedBundledRecords.cend(),
+        auto bundled = std::find_if(bundledLayer.records.cbegin(), bundledLayer.records.cend(),
             [&](const auto& candidate) { return candidate.id.compare(record.id, Qt::CaseInsensitive) == 0; });
-        if (bundled == cachedBundledRecords.cend())
-            bundled = std::find_if(cachedBundledRecords.cbegin(), cachedBundledRecords.cend(),
+        if (bundled == bundledLayer.records.cend())
+            bundled = std::find_if(bundledLayer.records.cbegin(), bundledLayer.records.cend(),
                 [&](const auto& candidate) { return candidate.commandToken.compare(record.commandToken, Qt::CaseInsensitive) == 0; });
-        if (bundled != cachedBundledRecords.cend()) record.bundledId = bundled->id;
+        if (bundled != bundledLayer.records.cend()) record.bundledId = bundled->id;
     }
     return updateRecords(workspace, expectedRevision, expectedStorageRevision, [&](auto& next) {
         auto found = std::find_if(next.begin(), next.end(), [&](const auto& previous) { return previous.id.compare(normalizedTemplateId(record), Qt::CaseInsensitive) == 0; });

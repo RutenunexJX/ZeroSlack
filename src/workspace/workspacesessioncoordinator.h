@@ -33,7 +33,7 @@ struct WorkspaceSessionUiRestoreResult {
 };
 
 struct WorkspaceSessionUiBridge {
-    std::function<WorkspaceSessionUiState(bool rememberPanelState)>
+    std::function<WorkspaceSessionUiState(bool rememberPanelState, const QList<WorkspaceSessionTabState>& tabs)>
         captureUiState;
     std::function<WorkspaceSessionUiRestoreResult(
         const WorkspaceSessionUiState& state,
@@ -122,6 +122,7 @@ private:
     bool rememberPanelState = true;
 
     WorkspaceSessionState captureSessionState() const;
+    WorkspaceSessionSaveOutcome saveCurrentSession(bool showStatusMessage, bool rememberLiveUi);
     void cancelScheduledSave();
     void showStatus(const QString& message, int timeoutMs) const;
     WorkspaceSessionSaveOutcome persistSession(const WorkspaceSessionState& state,

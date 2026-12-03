@@ -701,6 +701,33 @@ void testStableLayoutRoundTrip()
         && registry.regionForGroup(registry.groupForPage(a)) == "main", "a damaged region does not discard valid regions or existing pages");
 }
 
+void testRestorePublishesOnlyTheSelectedResidentPage()
+{
+    QWidget host;
+    auto* group = UiControls::editorTabWidget(&host);
+    EditorSplitController registry(group);
+    registry.setHost(&host);
+    auto* a = page("resident:a", "A");
+    auto* b = page("resident:b", "B");
+    auto* c = page("resident:c", "C");
+    for (auto* item : {a, b, c}) {
+        group->addTab(item, item->objectName());
+        registry.registerPage(item, {}, "code");
+    }
+    registry.activatePage(c);
+    const auto saved = registry.savePageLayout();
+    group->tabBar()->moveTab(0, 2);
+    registry.activatePage(b);
+    QList<QWidget*> activated;
+    QObject observation;
+    QObject::connect(&registry, &EditorSplitController::pageActivated, &observation,
+                     [&](QWidget* item) { activated.append(item); });
+    check(registry.restorePageLayout(saved).isEmpty(), "resident pages restore without warnings");
+    check(group->widget(0) == a && group->widget(1) == b && group->widget(2) == c
+          && group->currentWidget() == c, "resident page order and selected editor are restored");
+    check(activated == QList<QWidget*>{c}, "restore publishes only the final resident editor");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv(
@@ -709,6 +736,7 @@ int main(int argc, char* argv[])
     QApplication app(argc, argv);
     testUnifiedRegions();
     testStableLayoutRoundTrip();
+    testRestorePublishesOnlyTheSelectedResidentPage();
     testPreviewGeometryAndDragVisual();
     testPreviewLifecycle();
     testDropResultMatchesPreview();

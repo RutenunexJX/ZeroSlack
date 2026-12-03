@@ -52,7 +52,12 @@ QWidget* WorkspaceSwitcher::createStrip(QWidget* parent)
     bars.append(bar);
     layout->addWidget(bar, 1);
     connect(bar, &QTabBar::currentChanged, this, [this, bar](int index) {
-        if (index >= 0) requestWorkspace(bar->tabData(index).toString(), false);
+        auto* arrows = arrowSource == bar ? bar : nullptr;
+        arrowSource.clear();
+        if (index >= 0) {
+            auto* menu = qobject_cast<QMenu*>(bar->window());
+            requestWorkspace(bar->tabData(index).toString(), false, menu, menu ? nullptr : arrows);
+        }
     });
     connect(bar, &QWidget::customContextMenuRequested, this,
             [this, bar](const QPoint& point) { showContextMenu(bar, point); });
@@ -74,10 +79,15 @@ void WorkspaceSwitcher::refresh()
 {
     if (!workspaces || bars.isEmpty()) return;
     const auto entries = workspaces->workspaceEntries();
+    QStringList roots;
+    roots.reserve(entries.size());
+    for (const auto& entry : entries)
+        roots.append(entry.path);
+    const auto dirtyRoots = tabs ? tabs->workspacesWithUnsavedChanges(roots) : QSet<QString>{};
     QStringList captions;
     captions.reserve(entries.size());
     for (const auto& entry : entries) {
-        const bool dirty = tabs && tabs->workspaceHasUnsavedChanges(entry.path);
+        const bool dirty = dirtyRoots.contains(entry.path);
         captions.append(tr("%1\n%2%3").arg(entry.alias, QDir::toNativeSeparators(entry.path),
             dirty ? tr("\nUnsaved changes") : QString()));
     }
@@ -108,16 +118,30 @@ void WorkspaceSwitcher::refresh()
     }
 }
 
-void WorkspaceSwitcher::requestWorkspace(const QString& path, bool close)
+void WorkspaceSwitcher::requestWorkspace(const QString& path, bool close, QMenu* menu, QTabBar* arrowBar)
 {
+    std::shared_ptr<ArrowNavigation> arrows;
+    if (arrowBar) {
+        arrows = queuedArrows.lock();
+        if (arrows && arrows->bar == arrowBar) {
+            arrows->path = path;
+            return;
+        }
+        arrows = std::make_shared<ArrowNavigation>(ArrowNavigation{arrowBar, path});
+    }
+    queuedArrows = arrows;
     // Resolve identity when dispatched: an earlier close can change every index.
-    QTimer::singleShot(0, this, [this, path, close] {
+    QTimer::singleShot(0, this, [this, path, close, menu = QPointer<QMenu>(menu), arrows] {
         if (!workspaces || !sessions) return;
+        if (arrows && queuedArrows.lock() == arrows)
+            queuedArrows.reset();
+        const auto& target = arrows ? arrows->path : path;
         const auto entries = workspaces->workspaceEntries();
         for (int i = 0; i < entries.size(); ++i) {
-            if (!EditorFileIdentity::same(entries.at(i).path, path)) continue;
+            if (!EditorFileIdentity::same(entries.at(i).path, target)) continue;
             if (close) sessions->closeWorkspace(i);
-            else sessions->switchWorkspace(i);
+            else if (sessions->switchWorkspace(i) && menu)
+                menu->close();
             refresh();
             return;
         }
@@ -143,16 +167,41 @@ bool WorkspaceSwitcher::eventFilter(QObject* object, QEvent* event)
 {
     auto* bar = qobject_cast<QTabBar*>(object);
     if (!bar) return QObject::eventFilter(object, event);
-    if (event->type() == QEvent::MouseButtonRelease) {
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::FocusOut
+        || event->type() == QEvent::Hide) {
+        queuedArrows.reset();
+        arrowSource.clear();
+    } else if (event->type() == QEvent::KeyRelease) {
+        arrowSource.clear();
+    }
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
         auto* mouse = static_cast<QMouseEvent*>(event);
         const int index = bar->tabAt(mouse->position().toPoint());
-        if (mouse->button() == Qt::MiddleButton && index >= 0) {
+        if (mouse->button() == Qt::LeftButton) {
+            auto* menu = qobject_cast<QMenu*>(bar->window());
+            const QString path = menu && index >= 0 && index == bar->currentIndex()
+                ? bar->tabData(index).toString() : QString();
+            if (event->type() == QEvent::MouseButtonPress) {
+                pressedActiveWorkspace = path;
+            } else {
+                const bool reselected = !path.isEmpty() && pressedActiveWorkspace == path
+                    && workspaces && workspaces->getWorkspacePath() == path;
+                pressedActiveWorkspace.clear();
+                if (reselected)
+                    menu->close();
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease && mouse->button() == Qt::MiddleButton && index >= 0) {
             requestWorkspace(bar->tabData(index).toString(), true);
             return true;
         }
     }
     if (event->type() == QEvent::KeyPress) {
         auto* key = static_cast<QKeyEvent*>(event);
+        const bool horizontal = key->key() == Qt::Key_Left || key->key() == Qt::Key_Right;
+        arrowSource = horizontal && key->modifiers() == Qt::NoModifier && bar->hasFocus()
+            && bar->isVisible() ? bar : nullptr;
+        if (!arrowSource)
+            queuedArrows.reset();
         if ((key->key() == Qt::Key_Delete || key->matches(QKeySequence::Close))
             && bar->currentIndex() >= 0) {
             requestWorkspace(bar->tabData(bar->currentIndex()).toString(), true);

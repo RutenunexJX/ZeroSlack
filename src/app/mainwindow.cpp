@@ -578,7 +578,6 @@ void MainWindow::setupEditorCentralArea()
                     navigationPane->setExpanded(true, false);
                 }
                 UserTemplateService::getInstance()->setWorkspaceRoot(path);
-                UserTemplateService::getInstance()->reload();
                 refreshSettingsCenterWorkspace(path);
                 refreshWorkspaceScope();
                 refreshWorkspaceActions();
@@ -591,7 +590,6 @@ void MainWindow::setupEditorCentralArea()
                     workspaceManager ? workspaceManager->getWorkspacePath()
                                      : QString();
                 UserTemplateService::getInstance()->setWorkspaceRoot(activePath);
-                UserTemplateService::getInstance()->reload();
                 if (activePath.isEmpty())
                     refreshSettingsCenterWorkspace(QString());
                 refreshWorkspaceScope();
@@ -669,13 +667,8 @@ bool MainWindow::openWorkspaceFromUi(const QString& path, bool promptForAlias)
     return opened;
 }
 
-void MainWindow::refreshWelcomePage()
+void MainWindow::refreshWelcomeRecentProjects()
 {
-    if (linkedContextController && linkedContextController->isActive()
-        && (workspaceManager->isWorkspaceOpen() || tabManager->editorSplitController()->regionHasPages("main")))
-        return;
-    if (!welcomePage || !recentProjectsLayout || !centralContentStack)
-        return;
     while (QLayoutItem* item = recentProjectsLayout->takeAt(0)) {
         delete item->widget();
         delete item;
@@ -732,16 +725,23 @@ void MainWindow::refreshWelcomePage()
             recentProjectsLayout->addWidget(row);
         }
     }
-    bool hasTabs = false;
-    if (tabManager) {
-        hasTabs = !tabManager->openEditors().isEmpty()
-            || !tabManager->webDocuments().isEmpty()
-            || !tabManager->pdfDocuments().isEmpty()
-            || tabManager->editorSplitController()->regionHasPages(QStringLiteral("main"));
-    }
+}
+
+void MainWindow::refreshWelcomePage()
+{
+    if (!welcomePage || !recentProjectsLayout || !centralContentStack)
+        return;
+    if (linkedContextController && linkedContextController->isActive()
+        && (workspaceManager->isWorkspaceOpen() || tabManager->editorSplitController()->regionHasPages("main")))
+        return;
     const bool showWelcome = workspaceManager
-        && !workspaceManager->isWorkspaceOpen()
-        && tabManager && !hasTabs;
+        && !workspaceManager->isWorkspaceOpen() && tabManager
+        && tabManager->openEditors().isEmpty()
+        && tabManager->webDocuments().isEmpty()
+        && tabManager->pdfDocuments().isEmpty()
+        && !tabManager->editorSplitController()->regionHasPages(QStringLiteral("main"));
+    if (showWelcome && (centralContentStack->currentWidget() != welcomePage || recentProjectsLayout->isEmpty()))
+        refreshWelcomeRecentProjects();
     if (!showWelcome) welcomeOpenError->hide();
     centralContentStack->setCurrentWidget(
         showWelcome ? welcomePage : editorCentralPage);
@@ -3884,11 +3884,11 @@ void MainWindow::setupWorkspaceSessionCoordinator()
 {
     WorkspaceSessionUiBridge bridge;
     bridge.captureUiState =
-        [this](bool rememberPanelState) {
+        [this](bool rememberPanelState, const QList<WorkspaceSessionTabState>& tabs) {
             WorkspaceSessionUiState state;
             if(linkedContextController)state.editorViewMode=linkedContextController->modeName();
-            if (tabManager && workspaceManager)
-                state.pageLayout = tabManager->workspaceSessionPageLayout(workspaceManager->getWorkspacePath());
+            if (tabManager)
+                state.pageLayout = tabManager->workspaceSessionPageLayout(tabs);
             if (rememberPanelState) {
                 state.mainWindowGeometry = saveGeometry();
                 state.mainWindowState = saveState();
@@ -3924,8 +3924,8 @@ void MainWindow::setupWorkspaceSessionCoordinator()
             if (linkedContextController)
                 linkedContextController->setActive(false);
             WorkspaceSessionUiRestoreResult result;
-            if (rememberPanelState
-                && !state.mainWindowGeometry.isEmpty()) {
+            const bool restoreWindowBounds = rememberPanelState && !state.mainWindowGeometry.isEmpty();
+            if (restoreWindowBounds) {
                 result.geometryRestored =
                     restoreGeometry(state.mainWindowGeometry);
             }
@@ -3980,7 +3980,7 @@ void MainWindow::setupWorkspaceSessionCoordinator()
                 result.warnings += tabManager->editorSplitController()->restorePageLayout(state.pageLayout);
             // Rebuilding dock contents can temporarily enlarge their minimum size.
             // Reapply the saved window bounds after the final page topology exists.
-            if (result.geometryRestored)
+            if (restoreWindowBounds && result.geometryRestored)
                 result.geometryRestored = restoreGeometry(state.mainWindowGeometry);
             if(linkedContextController)linkedContextController->setModeName(state.editorViewMode);
             return result;
@@ -4317,6 +4317,8 @@ void MainWindow::showRecentWorkspacesDialog()
                 || !workspaceManager->removeRecentWorkspace(path)) {
                 return;
             }
+            if (centralContentStack->currentWidget() == welcomePage)
+                refreshWelcomeRecentProjects();
 
             const int row = tree->indexOfTopLevelItem(item);
             delete tree->takeTopLevelItem(row);

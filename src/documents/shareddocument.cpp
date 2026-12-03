@@ -284,38 +284,14 @@ QString SharedDocument::attachView(
     editor->setReadOnly(readOnlyState);
     applyViewState(editor, binding.state);
 
-    binding.connections.append(connect(
-        editor,
-        &QPlainTextEdit::cursorPositionChanged,
-        this,
-        [this, editor]() {
-            captureViewState(editor);
-        }));
-    if (QScrollBar* bar = editor->verticalScrollBar()) {
-        binding.connections.append(connect(
-            bar,
-            &QScrollBar::valueChanged,
-            this,
-            [this, editor](int) {
-                captureViewState(editor);
-            }));
-    }
-    if (QScrollBar* bar = editor->horizontalScrollBar()) {
-        binding.connections.append(connect(
-            bar,
-            &QScrollBar::valueChanged,
-            this,
-            [this, editor](int) {
-                captureViewState(editor);
-            }));
-    }
-    binding.connections.append(connect(
+    // viewState() samples the live cursor, scrolling and folds when a snapshot is requested.
+    binding.destroyedConnection = connect(
         editor,
         &QObject::destroyed,
         this,
         [this, editor]() {
             detachView(editor, false);
-        }));
+        });
 
     const QString viewId = binding.state.viewId;
     viewBindings.insert(editor, std::move(binding));
@@ -337,7 +313,7 @@ bool SharedDocument::detachView(
         captureViewState(editor);
     const SharedDocumentViewState state = found->state;
     const QPointer<MyCodeEditor> attachedEditor = found->editor;
-    disconnectViewBinding(&found.value());
+    disconnect(found->destroyedConnection);
     viewBindings.erase(found);
     if (registryOwner && registryOwner->documentsByView.value(editor) == this)
         registryOwner->documentsByView.remove(editor);
@@ -401,14 +377,7 @@ void SharedDocument::captureViewState(MyCodeEditor* editor)
     auto found = viewBindings.find(editor);
     if (found == viewBindings.end() || !editor)
         return;
-    const QTextCursor cursor = editor->textCursor();
-    found->state.cursorPosition = cursor.position();
-    found->state.anchorPosition = cursor.anchor();
-    if (const QScrollBar* bar = editor->verticalScrollBar())
-        found->state.verticalScrollValue = bar->value();
-    if (const QScrollBar* bar = editor->horizontalScrollBar())
-        found->state.horizontalScrollValue = bar->value();
-    found->state.folding = editor->foldingViewState();
+    found->state = viewState(editor);
 }
 
 void SharedDocument::applyViewState(
@@ -434,17 +403,6 @@ void SharedDocument::applyViewState(
         bar->setValue(qMax(0, state.verticalScrollValue));
     if (QScrollBar* bar = editor->horizontalScrollBar())
         bar->setValue(qMax(0, state.horizontalScrollValue));
-}
-
-void SharedDocument::disconnectViewBinding(ViewBinding* binding)
-{
-    if (!binding)
-        return;
-    for (const QMetaObject::Connection& connection :
-         std::as_const(binding->connections)) {
-        QObject::disconnect(connection);
-    }
-    binding->connections.clear();
 }
 
 bool SharedDocument::matchesSourcePath(const QString& path) const

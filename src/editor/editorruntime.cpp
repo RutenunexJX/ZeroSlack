@@ -1995,6 +1995,8 @@ void MyCodeEditorState::refreshSemanticDecorationPresentation(
 {
     if (!editor)
         return;
+    if (semanticDecorations.isEmpty() && editor->property(kSemanticDecorationsEmptyProperty).toBool())
+        return;
 
     const EditorVisibleDocumentRange range =
         visibleDocumentRange(editor);

@@ -11,6 +11,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextLayout>
+#include <QTest>
 
 #include <cstdio>
 
@@ -94,6 +95,51 @@ void exerciseBoundedAnnotationResolve()
            resolved == 4100 && examined == 4100);
     expect("100 indexed visible annotation resolves stay below 1500 ms",
            elapsedMs < 1500);
+}
+
+void exerciseHighlightsAcrossTyping()
+{
+    MyCodeEditor editor;
+    const QString text = QStringLiteral("// edit here\nmodule m;\nwire needle;\nassign needle = 1'b1;\nendmodule\n");
+    editor.resize(680, 340);
+    editor.setPlainText(text);
+    editor.show();
+    QCoreApplication::processEvents();
+    editor.highlightSearchMatches(QStringLiteral("needle"), true);
+    SemanticDecoration decoration;
+    decoration.text = QStringLiteral("needle");
+    decoration.startPosition = text.indexOf(decoration.text);
+    decoration.length = decoration.text.size();
+    editor.setSemanticDecorations({decoration});
+    auto cursor = editor.textCursor();
+    cursor.setPosition(8);
+    cursor.setPosition(5, QTextCursor::KeepAnchor);
+    editor.setTextCursor(cursor);
+    const auto revision = editor.semanticDocumentRevision();
+    const auto layersMatch = [&](bool annotated) {
+        int matches = 0, semantic = 0;
+        for (const auto& selection : editor.extraSelections()) {
+            if (selection.cursor.selectedText() != decoration.text) continue;
+            if (selection.format.hasProperty(QTextFormat::UserProperty + 5)) ++matches;
+            if (selection.format.hasProperty(QTextFormat::UserProperty + 3)
+                && selection.cursor.selectionStart() == editor.toPlainText().indexOf(decoration.text)) ++semantic;
+        }
+        return matches == 2 && semantic == int(annotated);
+    };
+    expect("search and semantic layers coexist before typing", layersMatch(true));
+    QTest::keyClick(&editor, Qt::Key_X);
+    const QString edited = QString(text).replace(5, 3, QStringLiteral("x"));
+    expect("typing over a reverse selection remaps both retained highlight layers",
+           editor.toPlainText() == edited && editor.textCursor().position() == 6
+           && !editor.textCursor().hasSelection() && editor.semanticDocumentRevision() > revision && layersMatch(true));
+    editor.undo();
+    expect("undo restores text and highlight ranges", editor.toPlainText() == text && layersMatch(true));
+    editor.redo();
+    expect("redo restores the replacement and highlight ranges", editor.toPlainText() == edited && layersMatch(true));
+    editor.setSemanticDecorations({});
+    expect("clearing semantic decorations preserves active search matches", layersMatch(false));
+    QTest::keyClick(&editor, Qt::Key_Y);
+    expect("typing with an empty semantic layer keeps it clear", layersMatch(false));
 }
 
 struct DenseEditorFixture {
@@ -752,6 +798,7 @@ void exerciseLargeFileIncrementalChangedRanges()
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
+    exerciseHighlightsAcrossTyping();
     exerciseBoundedAnnotationResolve();
     exerciseVisibleEditorPresentation();
     exerciseLargeFileIncrementalChangedRanges();

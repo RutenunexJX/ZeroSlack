@@ -77,8 +77,9 @@ private slots:
         QTRY_VERIFY(!window->findChild<QWidget*>("welcomeWorkspaceFade"));
         window->activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(window.get()));
-        auto* recent=window->findChild<QToolButton*>("welcomeRecentProject");QVERIFY(recent);
+        QPointer<QToolButton> recent=window->findChild<QToolButton*>("welcomeRecentProject");QVERIFY(recent);
         recent->click();QTRY_VERIFY(window->workspaceManager->isWorkspaceOpen());QTRY_VERIFY(!welcome->isVisible());
+        QVERIFY(recent && !recent->isVisible());
         if (WorkspaceMotion::enabled()) {
             auto* fade = window->findChild<QWidget*>("welcomeWorkspaceFade");
             QVERIFY(fade && fade->isVisible());
@@ -165,6 +166,27 @@ private slots:
             capture(*window,QString("welcome-recent-%1").arg(width));
         }
         theme.setMode(ThemeMode::Dark);QTest::qWait(100);capture(*window,"welcome-recent-dark");
+
+        QTest::keyClick(window.get(), Qt::Key_Space, Qt::ControlModifier);
+        auto* query = window->findChild<QLineEdit*>("globalControlSearchEdit");
+        QVERIFY(query && query->isVisible());
+        QTest::keyClicks(query, "ow r");
+        QTest::keyClick(query, Qt::Key_Return);
+        auto* recents = window->findChild<QDialog*>("recentWorkspacesDialog");
+        QVERIFY(recents);
+        auto* remove = recents->findChild<QPushButton*>("recentWorkspacesRemoveButton");
+        QVERIFY(remove && remove->isEnabled());
+        const auto beforeRemoval = window->workspaceManager->recentWorkspaceEntries();
+        QVERIFY(beforeRemoval.size() > 5);
+        remove->click();
+        const auto rows = welcome->findChildren<QToolButton*>("welcomeRecentProject");
+        QCOMPARE(rows.size(), 5);
+        QStringList shown;
+        for (const auto* row : rows) shown.append(row->toolTip());
+        QVERIFY(!shown.contains(QDir::toNativeSeparators(beforeRemoval.first().path)));
+        QVERIFY(shown.contains(QDir::toNativeSeparators(beforeRemoval.at(5).path)));
+        QVERIFY(QFileInfo(beforeRemoval.first().path).isDir());
+        recents->close();
         window.reset();QTest::qWait(100);
     }
 };

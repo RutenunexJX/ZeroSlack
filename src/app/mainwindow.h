@@ -140,6 +140,7 @@ private:
     std::unique_ptr<SimulationCommandService> simulationCommands;
     SignalTracePanel* hotspotPanel = nullptr;
     void updateSignalTraceContext();
+    void updateSignalTraceContext(const LiveInsightToolContext& source);
     void configureSignalTracePanel(SignalTracePanel* panel);
     bool traceEvidenceMatches(const SignalTraceEvidence& evidence);
     struct TraceSourceHash { QString documentId; quint64 revision=0; QByteArray hash; };
@@ -198,6 +199,7 @@ private:
     bool openWorkspaceFromUi(const QString& path, bool promptForAlias);
     void setupWelcomePage();
     void refreshWelcomePage();
+    void refreshWelcomeRecentProjects();
     QString pendingActiveEditorPassiveRefreshFile;
     QString diagnosticsAnalysisState;
     bool pendingActiveEditorPassiveRefreshAll = false;

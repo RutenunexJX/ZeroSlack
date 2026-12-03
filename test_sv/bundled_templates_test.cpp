@@ -159,6 +159,47 @@ private slots:
         QCOMPARE(OrdinaryTemplatePlanner::catalog(&restarted, f.file).size(), 1);
         QCOMPARE(OrdinaryTemplatePlanner::catalog(&restarted, other).size(), 1);
     }
+    void firstLookupAfterWorkspaceSwitchReadsOnlyChangedSources() {
+        Fixture f;
+        QVERIFY(f.initialize());
+        const QString other = f.root.filePath("other/.zeroslack/user_templates.json");
+        const auto globalCatalog = [](const QString& body) {
+            return catalog({entry("user:global", "/common_value", body)});
+        };
+        QVERIFY(write(f.global, globalCatalog("GLOBAL_1")));
+        QVERIFY(write(f.workspace, catalog({entry("project:a", "/from_a", "ONLY_A")})));
+        QVERIFY(write(other, catalog({entry("project:b", "/from_b", "ONLY_B")})));
+
+        QCOMPARE(f.service.fileReadsForTesting(), 0u);
+        QCOMPARE(f.service.templateForCommand("/from_a").insertText, QString("ONLY_A"));
+        QCOMPARE(f.service.fileReadsForTesting(), 3u);
+        f.service.setWorkspaceTemplateFilePath(other);
+        QCOMPARE(f.service.fileReadsForTesting(), 3u);
+        QCOMPARE(f.service.templateForCommand("/from_b").insertText, QString("ONLY_B"));
+        QVERIFY(f.service.templateForCommand("/from_a").commandToken.isEmpty());
+        QCOMPARE(f.service.fileReadsForTesting(), 4u);
+
+        QVERIFY(write(f.global, globalCatalog("GLOBAL_2")));
+        QCOMPARE(f.service.templateForCommand("/common_value").insertText, QString("GLOBAL_2"));
+        QCOMPARE(f.service.fileReadsForTesting(), 5u);
+        QVERIFY(f.service.reload().valid);
+        QCOMPARE(f.service.fileReadsForTesting(), 8u);
+
+        QVERIFY(write(f.global, "{broken"));
+        f.service.setWorkspaceTemplateFilePath(f.workspace);
+        const auto invalid = f.service.loadReport();
+        QVERIFY(!invalid.valid);
+        QVERIFY(!invalid.issues.isEmpty());
+        QCOMPARE(invalid.issues.first().source, f.global);
+        QCOMPARE(f.service.templateForCommand("/common_value").insertText, QString("GLOBAL_2"));
+        QCOMPARE(f.service.templateForCommand("/from_a").insertText, QString("ONLY_A"));
+        QVERIFY(f.service.templateForCommand("/from_b").commandToken.isEmpty());
+        QCOMPARE(f.service.fileReadsForTesting(), 10u);
+        QVERIFY(write(f.global, globalCatalog("GLOBAL_3")));
+        QVERIFY(f.service.loadReport().valid);
+        QCOMPARE(f.service.templateForCommand("/common_value").insertText, QString("GLOBAL_3"));
+        QCOMPARE(f.service.fileReadsForTesting(), 11u);
+    }
     void scopeSwitchRetainsUnchangedValidLayers() {
         Fixture f; QVERIFY(f.initialize()); QVERIFY(f.service.reload().valid);
         QVERIFY(f.service.setBundledHidden(f.current(), true, false).valid);
