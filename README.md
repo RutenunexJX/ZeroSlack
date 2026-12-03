@@ -1,6 +1,8 @@
 # ZeroSlack
 
-Current version: `v0.35.26`
+Current version: `v0.35.27`
+
+Release 0.35.27 preserves the window size and unsaved tabs when switching workspaces. It improves editor navigation, workspace switching and Activity updates in multi-project sessions.
 
 Release 0.35.26 adds state transition graphs for the selected elaborated instance. Select a transition to open its assignment in the source. The graph distinguishes conditional reset outcomes and recognizes equality and inequality tests.
 
