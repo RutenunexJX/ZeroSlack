@@ -1,4 +1,5 @@
 #include "analysisscheduler.h"
+#include "semanticanalysisinput.h"
 
 #include "relationshipresultpublisher.h"
 #include "symbolanalyzer.h"
@@ -286,11 +287,10 @@ void AnalysisScheduler::requestDocumentSemanticRefresh(
 
     ProjectSnapshot project = projectForAnalysis(changedFiles.first());
     for (const QString& fileName : std::as_const(changedFiles)) {
-        if (!project.systemVerilogFiles.contains(fileName,
-                                                 Qt::CaseInsensitive)) {
+        if (!SemanticInputCapture::containsPath(project.systemVerilogFiles, fileName)) {
             project.systemVerilogFiles.append(fileName);
         }
-        if (!project.allFiles.contains(fileName, Qt::CaseInsensitive))
+        if (!SemanticInputCapture::containsPath(project.allFiles, fileName))
             project.allFiles.append(fileName);
     }
     requestSemanticAnalysis(SemanticAnalysisReason::Refactor,

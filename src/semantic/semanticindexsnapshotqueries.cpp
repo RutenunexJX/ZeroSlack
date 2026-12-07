@@ -1,4 +1,5 @@
 #include "semanticindexsnapshot.h"
+#include "semanticanalysisinput.h"
 #include "semanticrelationshiprows.h"
 
 #include "symboltaxonomy.h"
@@ -12,14 +13,7 @@
 namespace {
 QString normalizedSnapshotQueryFileName(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString normalized = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    normalized = normalized.toCaseFolded();
-#endif
-    return normalized;
+    return SemanticInputCapture::pathKey(fileName);
 }
 }
 

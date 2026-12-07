@@ -1,4 +1,6 @@
 #include "semanticindex.h"
+#include "semanticanalysisinput.h"
+#include <zeroslack/text/pathcase.h>
 
 #include <QDir>
 #include <QFileInfo>
@@ -18,7 +20,10 @@ QString normalizedStableKeyFileName(const QString& fileName)
     QString normalized = QDir::cleanPath(
         QDir::fromNativeSeparators(fileName));
 #ifdef Q_OS_WIN
-    normalized = normalized.toCaseFolded();
+    if (QDir::isAbsolutePath(normalized))
+        return PathCase::Scope::key(normalized);
+    const auto base = SemanticInputCapture::pathKey(QDir::currentPath());
+    return QDir(base).relativeFilePath(SemanticInputCapture::pathKey(normalized));
 #endif
     return normalized;
 }

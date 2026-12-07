@@ -1,9 +1,9 @@
 #include "semanticstableidentity.h"
 
 #include "semanticindex.h"
+#include "semanticanalysisinput.h"
 
 #include <QCryptographicHash>
-#include <QDir>
 #include <QFileInfo>
 #include <QUrl>
 #include <QUrlQuery>
@@ -14,12 +14,7 @@ QString normalizedPath(const QString& path)
 {
     if (path.trimmed().isEmpty())
         return {};
-    QString result = QDir::cleanPath(QDir::fromNativeSeparators(
-        QFileInfo(path).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    result = result.toCaseFolded();
-#endif
-    return result;
+    return SemanticInputCapture::pathKey(path);
 }
 
 QString workspaceRelativePath(const QString& workspaceRoot,
@@ -29,14 +24,11 @@ QString workspaceRelativePath(const QString& workspaceRoot,
     const QString file = normalizedPath(fileName);
     if (root.isEmpty() || file.isEmpty())
         return file;
-    if (file == root || file.startsWith(root + QLatin1Char('/'))) {
-        QString relative = QDir(root).relativeFilePath(file);
-        relative = QDir::cleanPath(QDir::fromNativeSeparators(relative));
-#ifdef Q_OS_WIN
-        relative = relative.toCaseFolded();
-#endif
-        return relative;
-    }
+    if (file == root)
+        return QStringLiteral(".");
+    const QString prefix = root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/');
+    if (file.startsWith(prefix))
+        return file.mid(prefix.size());
     return file;
 }
 

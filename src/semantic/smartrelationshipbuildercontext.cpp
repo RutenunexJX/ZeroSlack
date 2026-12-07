@@ -1,4 +1,5 @@
 #include "smartrelationshipbuilder.h"
+#include "semanticanalysisinput.h"
 
 #include "semanticindex.h"
 #include "symboltaxonomy.h"
@@ -7,20 +8,6 @@
 #include <QFileInfo>
 
 #include <utility>
-
-namespace {
-QString relationshipSourceKey(const QString& fileName)
-{
-    if (fileName.isEmpty())
-        return QString();
-    QString key = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    key = key.toCaseFolded();
-#endif
-    return key;
-}
-}
 
 void SmartRelationshipBuilder::setupAnalysisContextFromRecords(
     const QString& fileName,
@@ -79,9 +66,9 @@ void SmartRelationshipBuilder::ensureRelationshipInfo(
                                                 context.includeDirs,
                                                 context.defines,
                                                 {absoluteFileName});
-    const QString requestedKey = relationshipSourceKey(absoluteFileName);
+    const QString requestedKey = SemanticInputCapture::pathKey(absoluteFileName);
     for (auto it = extracted.constBegin(); it != extracted.constEnd(); ++it) {
-        if (relationshipSourceKey(it.key()) != requestedKey)
+        if (SemanticInputCapture::pathKey(it.key()) != requestedKey)
             continue;
         context.relationshipInfo = it.value();
         return;

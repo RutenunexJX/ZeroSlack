@@ -1,4 +1,6 @@
 #include "incrementalsemanticanalysisworker.h"
+#include <zeroslack/text/pathcase.h>
+#include "semanticanalysisinput.h"
 #include <zeroslack/semantic/signaltraceservice.h>
 #include "triviapositionmap.h"
 
@@ -21,14 +23,7 @@
 namespace {
 QString normalizedWorkerPath(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString path = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    path = path.toCaseFolded();
-#endif
-    return path;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 bool snapshotInputsCoveredBy(const SemanticIndexSnapshot& snapshot,
@@ -354,6 +349,7 @@ WorkspaceAnalysisResult IncrementalSemanticAnalysisWorker::analyze(
     const WorkspaceSignalTraceCallbacks& trace, const std::function<void(int, int)>& fileProgress)
 {
     SemanticAnalysisRequest request = originalRequest;
+    const PathCase::Scope directoryModes;
     QElapsedTimer workerTimer;
     workerTimer.start();
     WorkspaceAnalysisResult result;

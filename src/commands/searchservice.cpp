@@ -663,14 +663,15 @@ ScopedSearchResponse SearchService::search(
             }
             const int matchEnd =
                 matchStart + queryLength;
-            searchFrom = matchEnd;
             if (query.wholeWord
                 && !isWholeWordMatch(
                     view.snapshot->text,
                     matchStart,
                     matchEnd)) {
+                searchFrom = matchStart + 1;
                 continue;
             }
+            searchFrom = matchEnd;
 
             ScopedSearchResult result;
             result.identity =

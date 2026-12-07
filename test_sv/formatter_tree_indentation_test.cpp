@@ -80,7 +80,7 @@ int main(int argc, char** argv)
         const QString original = QStringLiteral("module reuse;\nlogic a;\nendmodule\n");
         const auto* syntax = &context.syntaxFor(original);
         StructuredWhitespaceFormatter::syntaxErrorLineRanges(original, &context);
-        StructuredWhitespaceFormatter::conservativeLineRanges(original, 4, &context);
+        StructuredWhitespaceFormatter::conservativeLineRanges(original, FormatterOptions{}, &context);
         expect("identical formatter inputs reuse one syntax version",
             &context.syntaxFor(original) == syntax && context.parseCount() == 1);
         const QString changed = original + QStringLiteral("// changed\n");
@@ -92,6 +92,30 @@ int main(int argc, char** argv)
     }
     QCoreApplication application(argc, argv);
     Q_UNUSED(application);
+
+    const QString compact = QStringLiteral(
+        "module child(input logic a,output logic longer);\nendmodule\n"
+        "module top;\nchild u(.a(a),.longer(b));\nendmodule\n");
+    for (bool ports : {false, true}) {
+        for (bool instances : {false, true}) {
+            FormatterOptions options;
+            options.alignPortLists = ports;
+            options.alignInstanceMaps = instances;
+            const auto* service = FormatterService::getInstance();
+            const auto formatted = service->formatDocument(compact, options);
+            const QString inputLine = lineContaining(formatted.formattedText, "input");
+            const QString firstConnection = lineContaining(formatted.formattedText, ".a");
+            const bool separatePortLines = !inputLine.contains("output");
+            const bool separateInstanceLines = !firstConnection.contains(".longer");
+            const QString label = QStringLiteral("independent alignments ports=%1 instances=%2").arg(ports).arg(instances);
+            expect(qPrintable(label), formatted.accepted() && !inputLine.isEmpty() && !firstConnection.isEmpty()
+                && separatePortLines == ports
+                && separateInstanceLines == instances
+                && StructuredWhitespaceFormatter::hasIdenticalNonWhitespaceStream(compact, formatted.formattedText)
+                && service->formatSnippet(compact, options).formattedText == formatted.formattedText
+                && !service->formatDocument(formatted.formattedText, options).changed);
+        }
+    }
 
     const QString source =
         QStringLiteral(

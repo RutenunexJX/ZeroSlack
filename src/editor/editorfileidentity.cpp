@@ -1,4 +1,5 @@
 #include "editorfileidentity.h"
+#include <zeroslack/text/pathcase.h>
 
 #include <QDir>
 #include <QFileInfo>
@@ -140,17 +141,12 @@ QString EditorFileIdentity::normalized(QString fileName)
 
 QString EditorFileIdentity::lookupKey(QString fileName)
 {
-    QString key = resolvedIdentityPath(fileName);
-    if (key.isEmpty())
-        return key;
-#ifdef Q_OS_WIN
-    key = key.toCaseFolded();
-#endif
-    return key;
+    return PathCase::Scope::key(resolvedIdentityPath(fileName));
 }
 
 QHash<QString, QString> EditorFileIdentity::lookupKeys(const QStringList& fileNames)
 {
+    const PathCase::Scope directoryModes;
     QHash<QString, QString> identities;
     QHash<QString, QString> parents;
     for (const QString& fileName : fileNames) {
@@ -192,10 +188,7 @@ QHash<QString, QString> EditorFileIdentity::lookupKeys(const QStringList& fileNa
             continue;
         }
         QString identity = QDir::cleanPath(QDir(resolved.value()).filePath(leaf));
-#ifdef Q_OS_WIN
-        identity = identity.toCaseFolded();
-#endif
-        identities.insert(fileName, identity);
+        identities.insert(fileName, PathCase::Scope::key(identity));
     }
     return identities;
 }

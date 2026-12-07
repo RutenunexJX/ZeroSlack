@@ -2,6 +2,7 @@
 #include "fsmprocedure.h"
 #include "semanticindexsnapshot.h"
 #include "semanticrelationshiprows.h"
+#include <zeroslack/text/pathcase.h>
 #include <slang/util/VersionInfo.h>
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -377,10 +378,16 @@ void edgeFields(Codec& c,SemanticRelationship& edge) {
 
 QString generator()
 {
-    return QStringLiteral("zeroslack-semantic/") + QStringLiteral(ZEROSLACK_SEMANTIC_GENERATOR_VERSION)
+    QString identity = QStringLiteral("zeroslack-semantic/") + QStringLiteral(ZEROSLACK_SEMANTIC_GENERATOR_VERSION)
         + QStringLiteral("/slang-%1.%2.%3/").arg(slang::VersionInfo::getMajor()).arg(slang::VersionInfo::getMinor()).arg(slang::VersionInfo::getPatch())
         + QString::fromUtf8(slang::VersionInfo::getHash().data(),slang::VersionInfo::getHash().size())
         + QStringLiteral("/source-anchors-v2/fsm-procedures-v2");
+#ifdef Q_OS_WIN
+    // Legacy captures could omit a case-only include entirely, leaving no
+    // fingerprint that would allow it to be distinguished during restore.
+    identity += QStringLiteral("/win-directory-case-v1");
+#endif
+    return identity;
 }
 QByteArray sha(const QByteArray& bytes) { return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex(); }
 QString normalized(const QString& path) { return SemanticInputCapture::pathKey(path); }
@@ -558,6 +565,7 @@ std::optional<WorkspaceAnalysisResult> SemanticWorkspaceCache::restore(
     const std::function<bool()>& cancelled)
 {
     if(!request.project.isOpen() || !request.project.sourceDiscoveryComplete || request.triviaOnlyGate) return {};
+    const PathCase::Scope directoryModes;
     QElapsedTimer total; total.start();
     for(bool fallback:{false,true}) try {
         if(cancelled && cancelled()) return {};
@@ -751,6 +759,7 @@ bool SemanticWorkspaceCache::store(const PublishedWorkspaceSemanticState& state,
     const QHash<QString, SemanticAnalysisBandMetadata>& bands,
     const std::function<bool()>& cancelled, QString* reason)
 {
+    const PathCase::Scope directoryModes;
     const auto fail=[&](const QString& detail) { if(reason) *reason=detail; return false; };
     QString section=QStringLiteral("inputs");
     try {

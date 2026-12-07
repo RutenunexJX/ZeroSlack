@@ -1,4 +1,5 @@
 #include "incrementalanalysisplanservice.h"
+#include "semanticanalysisinput.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -9,14 +10,7 @@
 namespace {
 QString normalizedPlanPath(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString path = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    path = path.toCaseFolded();
-#endif
-    return path;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 QStringList orderedUnion(const ProjectSnapshot& project,

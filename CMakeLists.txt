@@ -1025,6 +1025,17 @@ if(BUILD_TESTING)
     target_link_libraries(ts_doc_test
         PRIVATE zeroslack_core zeroslack_tree_sitter)
 
+    add_executable(semantic_diff_parameter_test test_sv/semantic_diff_parameter_test.cpp)
+    target_link_libraries(semantic_diff_parameter_test PRIVATE zeroslack_semantic Qt6::Test)
+    add_test(NAME semantic_diff_parameter_test COMMAND semantic_diff_parameter_test)
+    zeroslack_domain_test_runtime(semantic_diff_parameter_test)
+    add_executable(hierarchy_candidate_count_test test_sv/hierarchy_candidate_count_test.cpp)
+    target_link_libraries(hierarchy_candidate_count_test PRIVATE zeroslack_semantic)
+    add_test(NAME hierarchy_candidate_count_test COMMAND hierarchy_candidate_count_test)
+    zeroslack_domain_test_runtime(hierarchy_candidate_count_test)
+    set_tests_properties(semantic_diff_parameter_test hierarchy_candidate_count_test
+        PROPERTIES TIMEOUT 60)
+
     add_executable(signal_trace_semantic_test test_sv/signal_trace_semantic_test.cpp)
     target_link_libraries(signal_trace_semantic_test PRIVATE zeroslack_semantic Qt6::Test)
     zeroslack_qt_test_command(SIGNAL_TRACE_SEMANTIC_COMMAND signal_trace_semantic_test signal_trace_semantic_test)

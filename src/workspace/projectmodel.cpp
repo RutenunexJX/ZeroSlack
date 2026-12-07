@@ -1,4 +1,5 @@
 #include "projectmodel.h"
+#include <zeroslack/text/pathcase.h>
 #include "../common/defaultsourceextensions.h"
 
 #include <QDir>
@@ -247,7 +248,7 @@ QStringList ProjectModel::ProjectPathRules::normalizePathList(
 
 QStringList ProjectModel::ProjectPathRules::uniqueSorted(QStringList values) const
 {
-    values.removeDuplicates();
+    values = uniquePreservingOrder(values);
     values.sort(Qt::CaseInsensitive);
     return values;
 }
@@ -257,9 +258,10 @@ QStringList ProjectModel::ProjectPathRules::uniquePreservingOrder(
 {
     QStringList result;
     QSet<QString> seen;
+    const PathCase::Scope directoryModes;
     result.reserve(values.size());
     for (const QString& value : values) {
-        const QString key = value.toCaseFolded();
+        const QString key = PathCase::Scope::key(value);
         if (value.isEmpty() || seen.contains(key))
             continue;
         seen.insert(key);
@@ -302,7 +304,7 @@ QStringList ProjectModel::ProjectPathRules::normalizeFileExtensions(
             extension.prepend(QLatin1Char('.'));
         normalized.append(extension);
     }
-    normalized = uniquePreservingOrder(normalized);
+    normalized.removeDuplicates();
     return normalized.isEmpty() ? defaultFileExtensions() : normalized;
 }
 

@@ -13,6 +13,40 @@
   "guard": "test_execution_policy_guard",
   "tests": [
     {
+      "name": "hierarchy_candidate_count_test",
+      "role": "compiled",
+      "managedSince": "2026-12-07",
+      "reviewBy": "2026-12-07",
+      "reviewOwner": "AppSuite部署统筹",
+      "source": "test_sv/hierarchy_candidate_count_test.cpp (ZS-16)",
+      "when": {},
+      "execution": "run",
+      "reason": {
+        "category": "self_contained",
+        "detail": "Synthetic module relationships exercise candidate ranking and cycles."
+      },
+      "timeout": 60,
+      "timeoutBasis": "Isolated in-process regression; timing benchmarks are opt-in.",
+      "target": "hierarchy_candidate_count_test"
+    },
+    {
+      "name": "semantic_diff_parameter_test",
+      "role": "compiled",
+      "managedSince": "2026-12-07",
+      "reviewBy": "2026-12-07",
+      "reviewOwner": "AppSuite部署统筹",
+      "source": "test_sv/semantic_diff_parameter_test.cpp (ZS-13)",
+      "when": {},
+      "execution": "run",
+      "reason": {
+        "category": "self_contained",
+        "detail": "Slang compiles self-contained sources and Semantic Diff compares parameter declarations."
+      },
+      "timeout": 60,
+      "timeoutBasis": "Small in-process RTL declaration comparisons.",
+      "target": "semantic_diff_parameter_test"
+    },
+    {
       "name": "linked_connector_test",
       "role": "compiled",
       "managedSince": "2026-11-06",

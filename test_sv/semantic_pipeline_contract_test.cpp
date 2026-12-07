@@ -12,9 +12,11 @@
 #include "incrementalsemanticanalysisworker.h"
 #include "semanticsourceremap.h"
 #include "slangmanager.h"
+#include <zeroslack/text/pathcase.h>
 #include "workspacemanager.h"
 #include "workspaceconfigurationservice.h"
 #include "tsdocument.h"
+#include "projectmodel.h"
 #include <zeroslack/semantic/semanticworkspacecache.h>
 #include <zeroslack/semantic/hierarchyservice.h>
 #include <zeroslack/semantic/fsmgraphservice.h>
@@ -41,6 +43,218 @@ void concurrentSourceReplacement(const QString& root) {
  stop=true;reader.join();
  expect("background semantic capture never blocks source rename or replacement",started&&renamed&&reads.load()>0);
  expect("source stays readable after concurrent replacement",QFileInfo::exists(file)&&read(file).startsWith("module shared;"));
+}
+
+void caseDiagnosticPair(const QString& upper, const QString& lower)
+{
+    const QString upperText = "module upper; logic y;\nassign y = missing_upper;\nendmodule\n";
+    const QString lowerText = "module lower; logic y;\n\n    assign y = missing_lower;\nendmodule\n";
+    expect("case fixture writes distinct disk contents", write(upper, upperText) && write(lower, lowerText)
+           && read(upper) == upperText && read(lower) == lowerText);
+    const QString upperKey = SemanticInputCapture::pathKey(upper);
+    const QString lowerKey = SemanticInputCapture::pathKey(lower);
+    expect("capture keys separate the file pair", upperKey != lowerKey);
+    for (const bool overlay : {false, true}) {
+        SemanticAnalysisRequest request;
+        request.project.systemVerilogFiles = {upper, lower};
+        request.documentRevisions = {{upper, 11}, {lower, 22}};
+        if (overlay) {
+            expect("overlay fixture removes only its own disk source", QFile::remove(lower) && QFileInfo::exists(upper));
+            request.sourceOverrides.insert(lower, lowerText);
+        }
+        SemanticInputCapture input(request);
+        SlangManager manager;
+        const auto output = manager.analyzeCapturedWorkspace(input, {upper, lower}, {}, {}, {}, {}, {false, true, false});
+        const auto state = input.seal();
+        if (!overlay) {
+            const auto fingerprint = state->fingerprint();
+            expect("persistent input fingerprints reopen both disk sources independently",
+                   fingerprint.sources.size() == 2 && SemanticInputCapture::matchesFingerprint(fingerprint, request.project)
+                   && write(lower, lowerText + "// changed\n") && !SemanticInputCapture::matchesFingerprint(fingerprint, request.project));
+        }
+        expect("capture retains separate source bytes and editor revisions",
+               state->sources.value(upperKey).text == upperText && state->sources.value(lowerKey).text == lowerText
+               && state->sources.value(lowerKey).overridden == overlay && !state->sources.value(upperKey).overridden
+               && state->documentRevisions.value(upperKey) == 11 && state->documentRevisions.value(lowerKey) == 22);
+        const auto snapshot = SemanticIndexSnapshot::fromSymbolRecords({}, {}, output.diagnostics, input.contents())
+                                  .withDiagnosticDisplayLimit(10);
+        for (const bool first : {true, false}) {
+            const auto path = first ? upper : lower;
+            const auto token = first ? QStringLiteral("missing_upper") : QStringLiteral("missing_lower");
+            const auto diagnostics = snapshot.getDiagnostics(path);
+            const auto found = std::find_if(diagnostics.cbegin(), diagnostics.cend(),
+                [&](const auto& d) { return d.message.contains(token); });
+            const bool located = found != diagnostics.cend() && found->fileName == path
+                && found->line == (first ? 2 : 3) && found->column == (first ? 12 : 16);
+            expect("Slang diagnostic belongs to the matching index file, line and column",
+                   output.error.isEmpty() && located && diagnostics.size() == 1);
+            if (found != diagnostics.cend())
+                std::printf("case diagnostic %s %s:%d:%d %s\n", overlay ? "overlay" : "disk",
+                            qPrintable(found->fileName), found->line, found->column, qPrintable(found->message));
+        }
+    }
+}
+
+void caseSensitiveWorkspace(const QString& root)
+{
+    const QString upper = root + "/Unit.sv", lower = root + "/unit.sv";
+    expect("case-sensitive workspace has two physical design sources",
+           write(upper, "module upper_ws; logic y;\nassign y = missing_upper;\n"
+                        "logic [7:0] v; wire [2:0] part = v[2:0];\nendmodule\n")
+           && write(lower, "module lower_ws; logic y;\n\n    assign y = missing_lower;\n"
+                           "logic [7:0] v; wire [4:0] part = v[4:0];\nendmodule\n"));
+    WorkspaceConfiguration config;
+    config.workspaceRoot = root;
+    config.fileExtensions = {".sv"};
+    QString error;
+    const auto discovered = WorkspaceConfigurationService::discoverSourceFiles(config, &error);
+    ProjectModel model;
+    model.setWorkspaceState(root, discovered);
+    SemanticAnalysisRequest request;
+    request.project = model.snapshot();
+    request.reason = SemanticAnalysisReason::WorkspaceOpen;
+    request.changedFiles = request.project.systemVerilogFiles;
+    request.generation = 1;
+    expect("workspace discovery and project publication retain both physical spellings",
+           error.isEmpty() && discovered.size() == 2 && request.changedFiles.size() == 2
+           && request.changedFiles.contains(upper) && request.changedFiles.contains(lower));
+    const auto matches = [&](const std::shared_ptr<const SemanticIndexSnapshot>& snapshot) {
+        if (!snapshot) return false;
+        const auto a = snapshot->getDiagnostics(upper), b = snapshot->getDiagnostics(lower);
+        SemanticIndex index;
+        index.setSnapshot(snapshot);
+        HierarchyService hierarchy(&index);
+        for (const auto& file : {upper, lower}) {
+            const auto records = snapshot->getSymbolRecordsByName("y", file);
+            if (records.size() != 1) return false;
+            const auto& signal = records.front();
+            const auto rebound = snapshot->getSymbolRecordByStableKey(signal.stableKey);
+            if (signal.stableKey.fileName != SemanticInputCapture::pathKey(file)
+                || rebound.location.fileName != file || rebound.localHandle != signal.localHandle)
+                return false;
+            const auto roots = hierarchy.automaticDesignHierarchy({file}).rootModules;
+            const QStringList expected{file == upper ? "upper_ws" : "lower_ws"};
+            if (roots != expected || hierarchy.inferDesignTopModules({file}) != expected) return false;
+        }
+        return !snapshot->getSymbolRecordsByName("upper_ws", upper).isEmpty()
+            && !snapshot->getSymbolRecordsByName("lower_ws", lower).isEmpty()
+            && snapshot->getSymbolRecordsByName("upper_ws", lower).isEmpty()
+            && a.size() == 1 && b.size() == 1
+            && a.front().line == 2 && a.front().column == 12 && a.front().message.contains("missing_upper")
+            && b.front().line == 3 && b.front().column == 16 && b.front().message.contains("missing_lower");
+    };
+    auto cold = IncrementalSemanticAnalysisWorker::analyze(request, {}, {}, {});
+    const auto factsMatch = [&](const std::shared_ptr<EffectiveValueService::PreparedFactsState>& state) {
+        for (const auto& file : {upper, lower}) {
+            const auto facts = EffectiveValueService::capturedFacts(state, file, read(file));
+            const QString width = file == upper ? QStringLiteral("3") : QStringLiteral("5");
+            const auto found = std::find_if(facts.cbegin(), facts.cend(), [&](const auto& fact) {
+                return fact.kind == EffectiveValueFactKind::PartSelectWidth
+                    && SemanticInputCapture::pathKey(fact.fileName) == SemanticInputCapture::pathKey(file)
+                    && fact.bitWidthText == width;
+            });
+            if (found == facts.cend()) {
+                std::printf("missing %s-bit part select in %s (%lld collected facts)\n",
+                            qPrintable(width), qPrintable(file), static_cast<long long>(facts.size()));
+                return false;
+            }
+        }
+        return true;
+    };
+    expect("cold workspace keeps distinct stable keys, symbols and diagnostic anchors", cold.slangInvoked && matches(cold.preparedSnapshot));
+    if (!cold.preparedSnapshot) return;
+    PublishedWorkspaceSemanticState state;
+    state.project = request.project;
+    state.policy = request.runtimePolicy;
+    state.snapshot = cold.preparedSnapshot;
+    state.input = cold.input;
+    state.facts = EffectiveValueService::prepareDocumentFactsState(
+        std::move(cold.effectiveFactsByFile), cold.preparedSnapshot->fileContentsView(),
+        cold.effectiveContentFingerprintsByFile, cold.documentRevisionsByFile, cold.analysisRevision);
+    expect("cold workspace keeps distinct part-select widths for both physical sources", factsMatch(state.facts));
+    state.dependencyGraph = cold.dependencyGraph;
+    expect("case-sensitive publication saves to the workspace cache", SemanticWorkspaceCache::store(state, {}));
+    const auto reopened = SemanticWorkspaceCache::restore(request, {});
+    expect("case-sensitive workspace reopens from disk cache without recompiling",
+           reopened && reopened->persistentCacheHit && !reopened->slangInvoked);
+    if (reopened) {
+        expect("reopened cache keeps both sets of stable keys, symbols and diagnostic anchors", matches(reopened->preparedSnapshot));
+        expect("reopened cache retains file-specific part-select widths", factsMatch(reopened->preparedEffectiveFactsState));
+    }
+}
+
+void caseSensitiveInputs(const QString& root)
+{
+    QDir().mkpath(root);
+    static int probes = 0;
+    PathCase::DirectoryModes policy([](const QString& parent) -> std::optional<bool> {
+        ++probes;
+        if (parent.endsWith("/Absent")) return std::nullopt;
+        return parent.endsWith("/Sensitive", Qt::CaseInsensitive);
+    });
+    expect("directory flag governs the following component, including intermediate siblings",
+           policy.key("C:/Sensitive/Unit/Foo.sv") == "c:/sensitive/Unit/foo.sv"
+           && policy.key("c:/Sensitive/unit/Foo.sv") == "c:/sensitive/unit/foo.sv"
+           && policy.key("C:/Sensitive/Unit.sv") != policy.key("c:/sensitive/unit.sv"));
+    expect("missing overlay directories inherit the nearest observable ancestor mode",
+           policy.key("C:/Sensitive/Absent/Foo.sv") == "c:/sensitive/Absent/Foo.sv");
+    expect("UNC share names and ordinary insensitive aliases have consistent keys",
+           policy.key("//Server/Share/Sensitive/HDL.sv") == "//server/share/sensitive/HDL.sv"
+           && policy.key("C:/Ordinary/HDL.sv") == policy.key("c:/ordinary/hdl.sv"));
+    const int before = probes;
+    QElapsedTimer keyTimer;
+    keyTimer.start();
+    for (int i = 0; i != 10000; ++i)
+        policy.key(i % 2 ? "C:/Sensitive/Unit/Foo.sv" : "C:/Sensitive/Unit/Bar.sv");
+    expect("repeated inputs under the same directories reuse observed flags", probes == before);
+    std::printf("case-key batch: 10000 keys, %d additional directory probes, %lld us\n",
+                probes - before, static_cast<long long>(keyTimer.nsecsElapsed() / 1000));
+    // These buffers have no disk counterparts. Only the directory-attribute
+    // probe is substituted; capture, SourceManager and Slang run normally.
+    const QString upper = root + "/Sensitive/Unit.sv", lower = root + "/Sensitive/unit.sv";
+    SemanticAnalysisRequest virtualRequest;
+    virtualRequest.sourceOverrides = {
+        {upper, "module upper; logic y;\nassign y = missing_upper;\nendmodule\n"},
+        {lower, "module lower; logic y;\n\n    assign y = missing_lower;\nendmodule\n"}};
+    virtualRequest.documentRevisions = {{upper, 31}, {lower, 47}};
+    SemanticInputCapture virtualInput(virtualRequest, [&](const QString& file) { return policy.key(file); });
+    SlangManager manager;
+    const auto virtualResult = manager.analyzeCapturedWorkspace(virtualInput, {upper, lower}, {}, {}, {}, {}, {false, true, false});
+    const auto virtualState = virtualInput.seal();
+    expect("same-spelling overlays under a case-sensitive policy retain their own text and revision",
+           virtualState->sources.size() == 2 && virtualState->documentRevisions.value(policy.key(upper)) == 31
+           && virtualState->documentRevisions.value(policy.key(lower)) == 47
+           && virtualState->sources.value(policy.key(upper)).text == virtualRequest.sourceOverrides.value(upper)
+           && virtualState->sources.value(policy.key(lower)).text == virtualRequest.sourceOverrides.value(lower));
+    expect("Slang emits both case-only in-memory overlay errors", virtualResult.error.isEmpty() && virtualResult.diagnostics.size() == 2);
+    for (const auto& path : {upper, lower}) {
+        const bool first = path == upper;
+        const auto found = std::find_if(virtualResult.diagnostics.cbegin(), virtualResult.diagnostics.cend(),
+                                       [&](const auto& item) { return item.fileName == path; });
+        expect("each case-only overlay diagnostic points to its own identifier, file, line and column",
+               found != virtualResult.diagnostics.cend() && found->message.contains(first ? "missing_upper" : "missing_lower")
+               && found->line == (first ? 2 : 3) && found->column == (first ? 12 : 16));
+        if (found != virtualResult.diagnostics.cend())
+            std::printf("virtual directory mode, Slang diagnostic %s:%d:%d %s\n",
+                        qPrintable(found->fileName), found->line, found->column, qPrintable(found->message));
+    }
+#ifdef Q_OS_WIN
+    const bool sensitive = PathCase::directoryMode(root).value_or(false);
+#else
+    const bool sensitive = true;
+#endif
+    if (sensitive) {
+        caseDiagnosticPair(root + "/Unit.sv", root + "/unit.sv");
+        caseDiagnosticPair(root + "/Dir/top.sv", root + "/dir/top.sv");
+        caseSensitiveWorkspace(root + "/workspace");
+    } else {
+        const auto file = root + "/Mixed.sv", alias = root + "/mIxEd.Sv";
+        expect("ordinary Windows spelling aliases resolve to the same real semantic input",
+               write(file, "module mixed; endmodule\n") && SemanticInputCapture::pathKey(file) == SemanticInputCapture::pathKey(alias)
+               && read(alias) == read(file));
+        std::printf("[SKIP] native case-only file and directory pairs: directory flag disabled at %s\n", qPrintable(root));
+        caseDiagnosticPair(root + "/Upper.sv", root + "/lower_source.sv");
+    }
 }
 struct Harness {
  SymbolAnalyzer analyzer; quint64 generation=1000, terminal=0; bool committed=false, slang=false;QString error;
@@ -516,6 +730,13 @@ int main(int argc,char**argv){
  std::setvbuf(stdout,nullptr,_IONBF,0);QApplication app(argc,argv);QTemporaryDir temp,profile;if(!temp.isValid()||!profile.isValid())return 2;
  QCoreApplication::setApplicationName("ZeroSlack-Semantic-Contract");QSettings::setDefaultFormat(QSettings::IniFormat);QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,profile.path());QSettings::setPath(QSettings::IniFormat,QSettings::SystemScope,profile.path());qputenv("ZEROSLACK_SESSION_STORAGE_PATH",(profile.path()+"/sessions.ini").toUtf8());
  if(app.arguments().size()==4 && app.arguments().at(1)=="--cache-child") return persistentChild(app.arguments().at(2),app.arguments().at(3));
+ if(app.arguments().value(1)=="--path-case") {
+     const QString root=app.arguments().value(2,temp.path());
+     if(!QDir(root).exists() || !QDir(root).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
+         return 2;
+     caseSensitiveInputs(QFileInfo(root).absoluteFilePath()); return failures ? 1 : 0;
+ }
+ caseSensitiveInputs(temp.path()+"/path-case");
  concurrentSourceReplacement(temp.path()+"/concurrent");
  indexFileProgress(temp.path()+"/file-count");
  compiledFsmBranches(temp.path()+"/fsm");

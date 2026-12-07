@@ -259,6 +259,9 @@ results. Run waveforms are viewed in Questa, independently of the retired insigh
 
 The retired Module Brief, Signal Journey and Clock/Reset Map report pages are removed.
 Shared signal-relationship analysis, clock/reset facts and semantic Diff rendering remain available.
+Semantic Diff compares the tokens in each parameter's declared default. Spacing between tokens and
+comments compare equal. Changing `16` to `8 + 8` appears as a change even when both evaluate
+to 16 or an instance overrides the parameter.
 
 ## Versioning and release
 

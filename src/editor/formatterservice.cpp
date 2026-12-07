@@ -2151,7 +2151,7 @@ FormatterReport FormatterService::formatDocumentWithContext(
             structuredConservativeRanges =
             StructuredWhitespaceFormatter::
                 conservativeLineRanges(
-                    normalizedText, options.indentWidth, &context);
+                    normalizedText, options, &context);
         if (!structuredConservativeRanges.isEmpty()) {
             diagnostics.append(QStringLiteral(
                 "Formatting preserved structurally incomplete regions."));
@@ -2189,7 +2189,7 @@ FormatterReport FormatterService::formatDocumentWithContext(
     if (options.alignPortLists || options.alignInstanceMaps) {
         report.formattedText = StructuredWhitespaceFormatter::format(
             report.formattedText,
-            options.indentWidth,
+            options,
             &stageDiagnostic, &context);
         if (!stageDiagnostic.isEmpty())
             diagnostics.append(stageDiagnostic);

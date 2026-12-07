@@ -1,5 +1,8 @@
 #include "hierarchyservice.h"
+#include "semanticanalysisinput.h"
+#include <zeroslack/text/pathcase.h>
 
+#include <slang/numeric/SVInt.h>
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
@@ -84,14 +87,20 @@ void addDesignParticipatingFile(DesignHierarchyReport& report, const QString& fi
         report.participatingFiles.insert(normalized);
 }
 
+QSet<QString> designScopeKeys(const QSet<QString>& files)
+{
+    QSet<QString> result;
+    for (const auto& file : files)
+        result.insert(SemanticInputCapture::pathKey(file));
+    return result;
+}
+
 bool designFileScopeContains(const QSet<QString>& fileScope,
                              const QString& fileName)
 {
     if (fileScope.isEmpty())
         return true;
-    const QString normalized = normalizedDesignHierarchyFileName(fileName);
-    return fileScope.contains(normalized)
-        || fileScope.contains(normalized.toCaseFolded());
+    return fileScope.contains(SemanticInputCapture::pathKey(fileName));
 }
 
 QStringList uniqueSortedStringList(QSet<QString> values)
@@ -419,7 +428,8 @@ HierarchyReport HierarchyService::getHierarchyReport(const HierarchyQuery& query
 
 QStringList HierarchyService::modulesDefinedInFile(const QString& fileName) const
 {
-    const QString normalizedFileName = normalizedDesignHierarchyFileName(fileName);
+    const PathCase::Scope directoryModes;
+    const QString normalizedFileName = SemanticInputCapture::pathKey(fileName);
     if (normalizedFileName.isEmpty())
         return {};
 
@@ -428,7 +438,7 @@ QStringList HierarchyService::modulesDefinedInFile(const QString& fileName) cons
     for (const SemanticSymbolRecord& record : records) {
         if (!isDesignModuleDeclaration(record))
             continue;
-        if (normalizedDesignHierarchyFileName(record.location.fileName) != normalizedFileName)
+        if (SemanticInputCapture::pathKey(record.location.fileName) != normalizedFileName)
             continue;
         if (!record.name.isEmpty())
             moduleNames.insert(record.name);
@@ -455,8 +465,10 @@ QStringList HierarchyService::inferDesignTopModules() const
 }
 
 QStringList HierarchyService::inferDesignTopModules(
-    const QSet<QString>& fileScope) const
+    const QSet<QString>& files) const
 {
+    const PathCase::Scope directoryModes;
+    const auto fileScope = designScopeKeys(files);
     QHash<QString, SemanticSymbolRecord> modulesByName;
     QList<SemanticSymbolRecord> modules;
     const QList<SemanticSymbolRecord> records = designRecords(semanticIndex());
@@ -468,7 +480,6 @@ QStringList HierarchyService::inferDesignTopModules(
         return {};
 
     QSet<QString> instantiatedModules;
-    QHash<QString, int> outgoingInstantiationCounts;
     QHash<QString, QStringList> childrenByModule;
     for (const SemanticSymbolRecord& module : modules) {
         if (!module.stableKey.isValid())
@@ -493,28 +504,47 @@ QStringList HierarchyService::inferDesignTopModules(
                 continue;
 
             instantiatedModules.insert(moduleType);
-            outgoingInstantiationCounts[module.name] += 1;
             childrenByModule[module.name].append(moduleType);
         }
     }
 
-    std::function<int(const QString&, QSet<QString>)> subtreeSize;
-    subtreeSize = [&](const QString& moduleName, QSet<QString> path) {
-        if (path.contains(moduleName))
-            return 0;
-        path.insert(moduleName);
-        int total = 1;
-        for (const QString& child : childrenByModule.value(moduleName))
-            total += subtreeSize(child, path);
-        return total;
+    struct Subtree {
+        slang::SVInt count;
+        bool acyclic;
+    };
+    QHash<QString, slang::SVInt> acyclicCounts;
+    QSet<QString> active;
+    std::function<Subtree(const QString&)> subtreeSize;
+    subtreeSize = [&](const QString& moduleName) -> Subtree {
+        const auto cached = acyclicCounts.constFind(moduleName);
+        if (cached != acyclicCounts.cend())
+            return {cached.value(), true};
+        if (active.contains(moduleName))
+            return {0u, false};
+        active.insert(moduleName);
+        Subtree result{slang::SVInt(64, 1, false), true};
+        for (const QString& child : childrenByModule.value(moduleName)) {
+            const auto branch = subtreeSize(child);
+            // Count each instance edge, including repeated instances of the same type.
+            const auto bits = std::max(result.count.getActiveBits(), branch.count.getActiveBits()) + 1;
+            if (bits > result.count.getBitWidth())
+                result.count = result.count.extend(bits, false);
+            result.count += branch.count;
+            result.acyclic = result.acyclic && branch.acyclic;
+        }
+        active.remove(moduleName);
+        // A cycle cut uses the current ancestors and cannot serve another path.
+        if (result.acyclic)
+            acyclicCounts.insert(moduleName, result.count);
+        return result;
     };
 
     struct Candidate {
         QString name;
         QString fileName;
         int line = 0;
-        int childCount = 0;
-        int subtreeCount = 0;
+        qsizetype childCount = 0;
+        slang::SVInt subtreeCount;
         bool topLike = false;
     };
 
@@ -525,9 +555,8 @@ QStringList HierarchyService::inferDesignTopModules(
         candidate.fileName = normalizedDesignHierarchyFileName(
             module.location.fileName);
         candidate.line = module.location.startLine;
-        candidate.childCount =
-            outgoingInstantiationCounts.value(module.name);
-        candidate.subtreeCount = subtreeSize(module.name, {});
+        candidate.childCount = childrenByModule.value(module.name).size();
+        candidate.subtreeCount = subtreeSize(module.name).count;
         candidate.topLike =
             module.name.contains(QStringLiteral("top"), Qt::CaseInsensitive);
         candidates.append(candidate);
@@ -545,7 +574,7 @@ QStringList HierarchyService::inferDesignTopModules(
     std::sort(candidates.begin(), candidates.end(),
               [](const Candidate& lhs, const Candidate& rhs) {
         if (lhs.subtreeCount != rhs.subtreeCount)
-            return lhs.subtreeCount > rhs.subtreeCount;
+            return bool(lhs.subtreeCount > rhs.subtreeCount);
         if (lhs.childCount != rhs.childCount)
             return lhs.childCount > rhs.childCount;
         if (lhs.topLike != rhs.topLike)
@@ -602,8 +631,10 @@ DesignHierarchyReport HierarchyService::getDesignHierarchyReport(
 
 DesignHierarchyReport HierarchyService::explicitDesignHierarchy(
     const QList<DesignHierarchyRoot>& roots, const QString& activeProjectId,
-    const QSet<QString>& fileScope) const
+    const QSet<QString>& files) const
 {
+    const PathCase::Scope directoryModes;
+    const auto fileScope = designScopeKeys(files);
     DesignHierarchyReport report;
     report.snapshotGeneration = semanticIndex()->snapshotRevision();
     QHash<QString, QList<SemanticSymbolRecord>> definitions;
@@ -694,7 +725,7 @@ DesignHierarchyReport HierarchyService::explicitDesignHierarchy(
                 for(const auto& declaration:instanceDeclarations.value(parentModule.name)){
                     if(declaration.name!=instanceName || declaration.location.startLine!=instanceLine
                         || (instanceColumn>0 && declaration.location.startColumn!=instanceColumn)
-                        || normalizedDesignHierarchyFileName(declaration.location.fileName).compare(instanceFile,Qt::CaseInsensitive)!=0)continue;
+                        || SemanticInputCapture::pathKey(declaration.location.fileName) != SemanticInputCapture::pathKey(instanceFile)) continue;
                     for(const auto& path:declaration.presentation.elaboratedInstancePaths)
                         if(path.startsWith(parentInstancePath+QLatin1Char('.')))instancePaths.append(path);
                 }
@@ -773,13 +804,9 @@ DesignHierarchyReport HierarchyService::explicitDesignHierarchy(
         auto candidates = definitions.value(root.module);
         if (root.file.isEmpty() && !QUuid(root.projectId).isNull()) candidates.clear();
         if (!root.file.isEmpty()) {
-            const auto file = normalizedDesignHierarchyFileName(root.file);
+            const auto file = SemanticInputCapture::pathKey(root.file);
             candidates.erase(std::remove_if(candidates.begin(), candidates.end(), [&](const auto& record) {
-#ifdef Q_OS_WIN
-                return normalizedDesignHierarchyFileName(record.location.fileName).compare(file, Qt::CaseInsensitive) != 0;
-#else
-                return normalizedDesignHierarchyFileName(record.location.fileName) != file;
-#endif
+                return SemanticInputCapture::pathKey(record.location.fileName) != file;
             }), candidates.end());
         }
         const bool inSelectedTop = root.projectId == activeProjectId;

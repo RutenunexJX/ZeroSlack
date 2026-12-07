@@ -120,6 +120,27 @@ int main(int argc, char* argv[])
                duplicatePackageStart + 3,
                QStringLiteral("common_pkg")).duplicate());
 
+    const QString orderedImports = QStringLiteral(
+        "module other; import sibling_pkg::*; endmodule\n"
+        "module top;\n"
+        "  import before_pkg::*;\n"
+        "  function void f(); import nested_pkg::*; endfunction\n"
+        "  ;pk\n"
+        "  import after_pkg::*;\n"
+        "endmodule\n");
+    const int insertion = orderedImports.indexOf(QStringLiteral(";pk"));
+    const auto orderedSite = PackageToolService::analyzePackageImportSite(
+        orderedImports, insertion, insertion + 3);
+    expect("only earlier wildcard imports in the same scope suppress insertion",
+           orderedSite.valid && orderedSite.wildcardImportedPackages == QStringList{"before_pkg"});
+    const auto earlierPlan = PackageToolService::packageImportPlan(
+        orderedImports, insertion, insertion + 3, QStringLiteral("after_pkg"));
+    TSDocument earlierPreview;
+    earlierPreview.setText(appliedText(orderedImports, earlierPlan));
+    expect("a later import allows an exact, parseable insertion at the earlier use",
+           earlierPlan.ok() && earlierPlan.replacementText == QStringLiteral("import after_pkg::*;")
+               && !earlierPreview.hasError());
+
     const QString namedPackageSource =
         QStringLiteral("module top;\n"
                        "  import common_pkg::one_symbol;\n"

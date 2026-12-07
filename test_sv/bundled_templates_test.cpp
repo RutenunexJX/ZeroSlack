@@ -6,6 +6,11 @@
 #include <QtWidgets>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QScopeGuard>
+#include <algorithm>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 namespace {
 QByteArray bytes(const QString& path) {
@@ -242,6 +247,39 @@ private slots:
         QCOMPARE(bytes(f.global), original);
         QVERIFY(write(f.bundled, catalog())); QVERIFY(fresh.reload().valid);
         QCOMPARE(fresh.recordsForFile(f.file).size(), 2);
+    }
+    void failedAtomicReplacementPreservesReadableTemplate() {
+#ifdef Q_OS_WIN
+        Fixture f;
+        QVERIFY(f.initialize());
+        const auto original = catalog({entry("user:mine", "/mine", "old body")});
+        QVERIFY(write(f.global, original));
+        QVERIFY(f.service.reload().valid);
+        const auto records = f.service.recordsForFile(f.file);
+        const auto mine = std::find_if(records.cbegin(), records.cend(), [](const auto& record) {
+            return record.id == QStringLiteral("user:mine");
+        });
+        QVERIFY(mine != records.cend());
+        auto update = *mine;
+        update.insertText = QStringLiteral("new body");
+        {
+            // Permit normal reads and writes, but reject replacement of this destination.
+            const auto native = QDir::toNativeSeparators(f.global);
+            HANDLE locked = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            QVERIFY(locked != INVALID_HANDLE_VALUE);
+            const auto unlock = qScopeGuard([locked] { CloseHandle(locked); });
+            const auto failed = f.service.saveRecord(update, false);
+            QVERIFY(!failed.valid);
+            QVERIFY(!failed.failureReason.isEmpty());
+            QCOMPARE(bytes(f.global), original);
+            QVERIFY(QJsonDocument::fromJson(bytes(f.global)).isObject());
+        }
+        QVERIFY(f.service.saveRecord(update, false).valid);
+        QVERIFY(bytes(f.global).contains("new body"));
+#else
+        QSKIP("This fault injection uses Windows file sharing modes.");
+#endif
     }
     void conflictsLocksAndInvalidUserFilesDoNotWrite() {
         Fixture f; QVERIFY(f.initialize()); QVERIFY(f.service.reload().valid);

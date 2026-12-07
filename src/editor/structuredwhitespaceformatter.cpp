@@ -1,5 +1,6 @@
 #include "structuredwhitespaceformatter.h"
 
+#include "formatterservice.h"
 #include "tsdocument.h"
 
 #include <QList>
@@ -471,23 +472,20 @@ public:
           m_document(context.syntaxFor(source)), m_lineStarts(context.lineStartsFor(source)) {}
 
 
-    QString run()
+    QString run(const FormatterOptions& options)
     {
-        QList<TSNode> modules;
-        collectDescendants(m_document.rootNode(),
-                           "module_declaration",
-                           &modules,
-                           true);
-        for (const TSNode module : modules)
-            formatModule(module);
-
-        QList<TSNode> instances;
-        collectDescendants(m_document.rootNode(),
-                           "module_instantiation",
-                           &instances,
-                           true);
-        for (const TSNode instance : instances)
-            formatInstantiation(instance);
+        if (options.alignPortLists) {
+            QList<TSNode> modules;
+            collectDescendants(m_document.rootNode(), "module_declaration", &modules, true);
+            for (const TSNode module : modules)
+                formatModule(module);
+        }
+        if (options.alignInstanceMaps) {
+            QList<TSNode> instances;
+            collectDescendants(m_document.rootNode(), "module_instantiation", &instances, true);
+            for (const TSNode instance : instances)
+                formatInstantiation(instance);
+        }
 
         collectConservativeErrors(m_document.rootNode());
 
@@ -3247,7 +3245,7 @@ bool hasIdenticalNonWhitespaceStream(const QString& before,
 }
 
 QString format(const QString& text,
-               int indentWidth,
+               const FormatterOptions& options,
                QString* rejectionReason, SyntaxContext* context)
 {
     if (rejectionReason)
@@ -3256,8 +3254,8 @@ QString format(const QString& text,
         return text;
     SyntaxContext local;
     auto& syntax = context ? *context : local;
-    TreeWhitespaceFormatter formatter(text, indentWidth, syntax);
-    const QString candidate = formatter.run();
+    TreeWhitespaceFormatter formatter(text, options.indentWidth, syntax);
+    const QString candidate = formatter.run(options);
     if (!hasIdenticalNonWhitespaceStream(text, candidate, &syntax)) {
         if (rejectionReason) {
             *rejectionReason = QStringLiteral(
@@ -3269,14 +3267,14 @@ QString format(const QString& text,
 }
 
 QList<LineRange> conservativeLineRanges(const QString& text,
-                                        int indentWidth, SyntaxContext* context)
+                                        const FormatterOptions& options, SyntaxContext* context)
 {
     if (text.isEmpty())
         return {};
     SyntaxContext local;
     auto& syntax = context ? *context : local;
-    TreeWhitespaceFormatter formatter(text, indentWidth, syntax);
-    formatter.run();
+    TreeWhitespaceFormatter formatter(text, options.indentWidth, syntax);
+    formatter.run(options);
     QList<LineRange> ranges = formatter.conservativeRanges();
     std::sort(ranges.begin(),
               ranges.end(),

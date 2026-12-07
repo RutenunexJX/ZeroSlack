@@ -1,8 +1,7 @@
 #include "effectivevalueservice.h"
+#include "semanticanalysisinput.h"
 
-#include <QDir>
 #include <QCryptographicHash>
-#include <QFileInfo>
 #include <QReadLocker>
 #include <QWriteLocker>
 
@@ -22,14 +21,7 @@ std::unique_ptr<EffectiveValueService> instance;
 
 QString normalizedFileName(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString result = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    result = result.toCaseFolded();
-#endif
-    return result;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 QString hierarchyRoot(const QString& instancePath)

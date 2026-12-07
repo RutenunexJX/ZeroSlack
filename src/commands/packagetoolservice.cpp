@@ -190,20 +190,17 @@ QString wildcardImportedPackage(const QString& text, TSNode item)
 void collectWildcardPackageImports(TSNode node,
                                    TSNode scope,
                                    const QString& text,
-                                   int insertedStart,
-                                   int insertedEnd,
+                                   int insertionPoint,
                                    QSet<QString>* packages)
 {
-    if (!packages || ts_node_is_null(node))
+    if (!packages || ts_node_is_null(node) || inlineNodeStartChar(node) >= insertionPoint)
         return;
     if (!ts_node_eq(node, scope) && nodeIsInlineInsertionScope(node))
         return;
 
     if (inlineNodeTypeIs(node, "package_import_declaration")) {
-        if (inlineNodeStartChar(node) == insertedStart
-            && inlineNodeEndChar(node) == insertedEnd) {
+        if (inlineNodeEndChar(node) > insertionPoint)
             return;
-        }
         const uint32_t childCount = ts_node_named_child_count(node);
         for (uint32_t index = 0; index < childCount; ++index) {
             const QString packageName =
@@ -220,8 +217,7 @@ void collectWildcardPackageImports(TSNode node,
         collectWildcardPackageImports(ts_node_named_child(node, index),
                                       scope,
                                       text,
-                                      insertedStart,
-                                      insertedEnd,
+                                      insertionPoint,
                                       packages);
     }
 }
@@ -407,7 +403,6 @@ PackageImportSite PackageToolService::analyzePackageImportSite(
                                   scope,
                                   previewText,
                                   replacementStart,
-                                  insertedEnd,
                                   &importedPackages);
 
     site.valid = true;

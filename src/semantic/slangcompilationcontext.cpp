@@ -1,4 +1,5 @@
 #include "slangmanager.h"
+#include <zeroslack/text/pathcase.h>
 #include "slangcompilationcollectors.h"
 #include "semanticanalysisinput.h"
 #include "slangparseoptions.h"
@@ -110,6 +111,7 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
     }
     try {
         const slang::zeroslack::CancellationScope cancellationScope(isCancelled);
+        const PathCase::Scope directoryModes;
         // The entire Slang object graph belongs to this stack frame. In-memory
         // sources and all (including macro-generated) include lookups pass
         // through the same capture; extractors cannot reread disk independently.
@@ -135,21 +137,20 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
         std::vector<slang::SourceBuffer> buffers;
         QSet<QString> seen;
         SlangOutputScope scope;
-        for (const auto& file : outputFiles) scope.outputFiles.insert(SemanticInputCapture::pathKey(file));
+        for (const auto& file : outputFiles) scope.outputFiles.insert(input.sourceKey(file));
         for (const QString& file : orderedFiles) {
             if (cancelled()) {
                 result.cancelled = true;
                 return result;
             }
-            const QString key = SemanticInputCapture::pathKey(file);
+            const QString key = input.sourceKey(file);
             if (seen.contains(key))
                 continue;
             seen.insert(key);
             const auto& source = input.source(key);
             if (!source.readable)
                 throw std::runtime_error(QStringLiteral("Unable to read semantic source: %1").arg(file).toStdString());
-            // Capture keys are case folded on Windows, but source locations
-            // retain the spelling supplied by the workspace / editor.
+            // Source locations retain the spelling supplied by the workspace / editor.
             const std::string path = QDir::cleanPath(QDir::fromNativeSeparators(
                 QFileInfo(file).absoluteFilePath())).toUtf8().toStdString();
             const QByteArray bytes = source.text.toUtf8();
@@ -169,7 +170,7 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
             throw std::runtime_error("Slang did not produce a syntax tree");
         auto bufferPath = [&](slang::BufferID id) {
             const auto path = sourceManager.getFullPath(id).generic_u8string();
-            return SemanticInputCapture::pathKey(QString::fromUtf8(
+            return input.sourceKey(QString::fromUtf8(
                 reinterpret_cast<const char*>(path.data()), qsizetype(path.size())));
         };
         for (auto id : sourceManager.getAllBuffers()) {
@@ -231,7 +232,7 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
                 record.compilationUnitFileName = orderedFiles.first();
         }
         if (outputs.diagnostics && !cancelled())
-            result.diagnostics = slang_collectors::diagnostics(compilation, *tree, isCancelled);
+            result.diagnostics = slang_collectors::diagnostics(compilation, *tree, input, isCancelled);
         if (outputs.relationships && !cancelled()) {
             if (tracePriority && tracePriority->prepareSymbols) tracePriority->prepareSymbols(result);
             auto extracted = slang_collectors::relationships(compilation, isCancelled, captures ? &pending : nullptr,
@@ -249,7 +250,7 @@ SlangWorkspaceAnalysis SlangManager::analyzeCapturedWorkspace(
                         }
                     }
                 }
-                const auto file = SemanticInputCapture::pathKey(it.key());
+                const auto file = input.sourceKey(it.key());
                 if (!result.relationships.contains(file)) {
                     result.relationships.insert(file, std::move(it.value()));
                     continue;

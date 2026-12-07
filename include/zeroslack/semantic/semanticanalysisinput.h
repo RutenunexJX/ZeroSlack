@@ -47,7 +47,11 @@ struct SemanticAnalysisInput {
 class SemanticInputCapture {
 public:
     explicit SemanticInputCapture(const SemanticAnalysisRequest& request);
+    // Virtual source stores can supply their own filename comparison policy.
+    SemanticInputCapture(const SemanticAnalysisRequest& request, std::function<QString(const QString&)> sourceKey);
+    QString sourceKey(const QString& path) const { return resolveSourceKey(path); }
     static QString pathKey(const QString& path);
+    static bool containsPath(const QStringList& paths, const QString& path);
     static bool matchesFingerprint(const SemanticInputFingerprint& fingerprint,
                                    const ProjectSnapshot& project);
     const SemanticCapturedSource& source(const QString& path);
@@ -58,6 +62,7 @@ public:
     std::shared_ptr<const SemanticAnalysisInput> seal() const;
     const SemanticAnalysisInput& input() const { return captured; }
 private:
+    std::function<QString(const QString&)> resolveSourceKey;
     SemanticAnalysisInput captured;
     QSet<QString> observedPaths;
     bool compilationObservation = false;

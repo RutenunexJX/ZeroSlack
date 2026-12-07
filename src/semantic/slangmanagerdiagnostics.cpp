@@ -39,15 +39,6 @@ QString normalizedDiagnosticSourcePath(const QString& fileName)
         QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
 }
 
-QString diagnosticSourceLookupKey(const QString& fileName)
-{
-    QString key = normalizedDiagnosticSourcePath(fileName);
-#ifdef Q_OS_WIN
-    key = key.toCaseFolded();
-#endif
-    return key;
-}
-
 SemanticDiagnostic::Severity mapDiagnosticSeverity(slang::DiagnosticSeverity severity)
 {
     switch (severity) {
@@ -74,6 +65,7 @@ bool appendDiagnostics(const slang::SourceManager& sourceManager,
                        const slang::Diagnostics& diagnostics,
                        QList<SemanticDiagnostic>* result,
                        QSet<QString>* seen,
+                       const SemanticInputCapture& input,
                        const std::function<bool()>& isCancelled = nullptr,
                        std::span<const slang::SourceLocation> packageLocations = {})
 {
@@ -129,8 +121,7 @@ bool appendDiagnostics(const slang::SourceManager& sourceManager,
             }
             const QString rangeFile =
                 normalizedDiagnosticSourcePath(start.fileName);
-            if (diagnosticSourceLookupKey(rangeFile)
-                != diagnosticSourceLookupKey(item.fileName)) {
+            if (rangeFile != item.fileName && input.sourceKey(rangeFile) != input.sourceKey(item.fileName)) {
                 continue;
             }
 
@@ -217,16 +208,17 @@ bool slang_collectors::hasBlockingErrors(Compilation& compilation)
 
 QList<SemanticDiagnostic> slang_collectors::diagnostics(
     Compilation& compilation, slang::syntax::SyntaxTree& tree,
+    const SemanticInputCapture& input,
     const std::function<bool()>& cancelled)
 {
     QList<SemanticDiagnostic> result;
     QSet<QString> seen;
-    if (!appendDiagnostics(tree.sourceManager(), tree.diagnostics(), &result, &seen, cancelled))
+    if (!appendDiagnostics(tree.sourceManager(), tree.diagnostics(), &result, &seen, input, cancelled))
         return {};
     (void)compilation.getRoot();
     const auto* manager = compilation.getSourceManager();
     if (manager && !appendDiagnostics(*manager, compilation.getAllDiagnostics(),
-        &result, &seen, cancelled, packageDeclarationLocations(compilation)))
+        &result, &seen, input, cancelled, packageDeclarationLocations(compilation)))
         return {};
     return result;
 }

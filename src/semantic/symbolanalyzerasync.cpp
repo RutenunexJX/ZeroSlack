@@ -1,4 +1,5 @@
 #include "symbolanalyzer.h"
+#include "semanticanalysisinput.h"
 
 #include "slangmanager.h"
 #include "semanticindexsnapshot.h"
@@ -22,14 +23,7 @@
 namespace {
 QString normalizedAsyncAnalysisFileName(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString result = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    result = result.toCaseFolded();
-#endif
-    return result;
+    return SemanticInputCapture::pathKey(fileName);
 }
 }
 

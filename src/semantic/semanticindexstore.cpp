@@ -1,4 +1,5 @@
 #include "semanticindex.h"
+#include "semanticanalysisinput.h"
 #include "semanticstableidentity.h"
 
 #include "semanticindexsnapshot.h"
@@ -16,14 +17,7 @@
 namespace {
 QString normalizedStoreFileName(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString result = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    result = result.toCaseFolded();
-#endif
-    return result;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 bool isSemanticModuleName(const QString& name)

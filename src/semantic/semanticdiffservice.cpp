@@ -4,10 +4,34 @@
 #include <QHash>
 #include <QSet>
 #include <algorithm>
+#include <slang/parsing/Lexer.h>
+#include <slang/text/SourceManager.h>
+#include <slang/util/BumpAllocator.h>
 
 std::unique_ptr<SemanticDiffService> SemanticDiffService::instance = nullptr;
 
 namespace {
+bool sameParameterSyntax(const QString& before, const QString& after)
+{
+    if (before == after)
+        return true;
+    if (before.isEmpty() || after.isEmpty())
+        return false;
+    slang::SourceManager sources;
+    slang::BumpAllocator allocator;
+    slang::Diagnostics diagnostics;
+    slang::parsing::Lexer left(sources.assignText(before.toStdString()), allocator, diagnostics, sources);
+    slang::parsing::Lexer right(sources.assignText(after.toStdString()), allocator, diagnostics, sources);
+    for (;;) {
+        const auto lhs = left.lex();
+        const auto rhs = right.lex();
+        if (lhs.kind != rhs.kind || lhs.rawText() != rhs.rawText())
+            return false;
+        if (lhs.kind == slang::parsing::TokenKind::EndOfFile)
+            return diagnostics.empty();
+    }
+}
+
 bool hasDisplayRecord(const SemanticSymbolRecord& record)
 {
     return !record.name.isEmpty() || !record.location.fileName.isEmpty();
@@ -184,9 +208,25 @@ QList<SemanticDiffSymbolChange> SemanticDiffService::symbolChanges(
             changes.append(change);
             continue;
         }
-        if (symbolSignature(beforeRecord) != symbolSignature(afterRecord)) {
+        const auto& before = beforeRecord.presentation;
+        const auto& after = afterRecord.presentation;
+        const bool parameter = change.category == SemanticDiffSymbolCategory::Parameter;
+        const bool defaultChanged = parameter && !sameParameterSyntax(before.expressionText, after.expressionText);
+        const bool declarationChanged = parameter && !defaultChanged
+            && !before.declarationText.isEmpty() && !after.declarationText.isEmpty()
+            && !sameParameterSyntax(before.declarationText, after.declarationText);
+        if (defaultChanged || declarationChanged || symbolSignature(beforeRecord) != symbolSignature(afterRecord)) {
             change.kind = SemanticDiffChangeKind::Modified;
             fillDisplayMetadata(change, beforeRecord, afterRecord);
+            if (defaultChanged) {
+                const auto displayDefault = [](const QString& expression) {
+                    return expression.isEmpty() ? QStringLiteral("(none)") : expression;
+                };
+                change.detailDisplayName += QStringLiteral(", default: %1 -> %2")
+                    .arg(displayDefault(before.expressionText), displayDefault(after.expressionText));
+            } else if (declarationChanged) {
+                change.detailDisplayName += QStringLiteral(", %1 -> %2").arg(before.declarationText, after.declarationText);
+            }
             changes.append(change);
         }
     }

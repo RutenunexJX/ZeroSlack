@@ -1,4 +1,5 @@
 #include "semanticanalysisinput.h"
+#include <zeroslack/text/pathcase.h>
 #include <zeroslack/text/sourcetext.h>
 #include <QDir>
 #include <QCryptographicHash>
@@ -6,6 +7,7 @@
 #include <QFileInfo>
 #include <QTextStream>
 #include <QSet>
+#include <algorithm>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <io.h>
@@ -82,11 +84,7 @@ QString SemanticInputCapture::pathKey(const QString& path)
 {
     if (path.isEmpty())
         return {};
-    QString key = QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(path).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    key = key.toCaseFolded();
-#endif
-    return key;
+    return PathCase::Scope::key(QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(path).absoluteFilePath())));
 }
 
 SemanticCapturedSource SemanticInputCapture::read(const QString& path)
@@ -106,19 +104,35 @@ SemanticCapturedSource SemanticInputCapture::read(const QString& path)
     return result;
 }
 
+bool SemanticInputCapture::containsPath(const QStringList& paths, const QString& path)
+{
+    if (paths.contains(path))
+        return true;
+    const PathCase::Scope directoryModes;
+    const auto key = pathKey(path);
+    return std::any_of(paths.begin(), paths.end(), [&](const QString& entry) { return pathKey(entry) == key; });
+}
+
 SemanticInputCapture::SemanticInputCapture(const SemanticAnalysisRequest& request)
+    : SemanticInputCapture(request, pathKey)
+{
+}
+
+SemanticInputCapture::SemanticInputCapture(const SemanticAnalysisRequest& request,
+                                           std::function<QString(const QString&)> key)
+    : resolveSourceKey(key ? std::move(key) : pathKey)
 {
     captured.projectIdentity = request.project.semanticIdentity();
     captured.generation = request.generation;
     for (auto it = request.documentRevisions.cbegin(); it != request.documentRevisions.cend(); ++it)
-        captured.documentRevisions.insert(pathKey(it.key()), it.value());
+        captured.documentRevisions.insert(sourceKey(it.key()), it.value());
     for (auto it = request.sourceOverrides.cbegin(); it != request.sourceOverrides.cend(); ++it)
-        captured.sources.insert(pathKey(it.key()), {it.value(), true, true});
+        captured.sources.insert(sourceKey(it.key()), {it.value(), true, true});
 }
 
 const SemanticCapturedSource& SemanticInputCapture::source(const QString& path)
 {
-    const QString key = pathKey(path);
+    const QString key = sourceKey(path);
     if (compilationObservation)
         observedPaths.insert(key);
     auto it = captured.sources.constFind(key);
@@ -181,7 +195,7 @@ std::shared_ptr<const SemanticAnalysisInput> SemanticInputCapture::seal() const
             if (!directory.cdUp())
                 break;
         if (directory.exists())
-            directories.insert(pathKey(directory.absolutePath()));
+            directories.insert(sourceKey(directory.absolutePath()));
     }
     result->watchFiles.sort(Qt::CaseSensitive);
     result->watchDirectories = directories.values();

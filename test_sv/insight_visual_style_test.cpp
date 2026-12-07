@@ -589,7 +589,12 @@ int main(int argc, char** argv)
                    && graphView.styleSheet() == lightGraphStyle);
 
     const QString highlightText = QStringLiteral(
-        "module theme_probe; // theme comment\nendmodule\n");
+        "module theme_probe; // theme comment\n"
+        "/* // inline */ assign first = 11; // real trailing\n"
+        "/* multiline\n"
+        "// closing */ assign second = 22;\n"
+        "string url = \"https://host/path\"; // after string\n"
+        "endmodule\n");
     TSDocument syntaxDocument;
     syntaxDocument.setText(highlightText);
     QTextDocument textDocument(highlightText);
@@ -606,6 +611,22 @@ int main(int argc, char** argv)
     expectTrue("highlighter starts with light syntax tokens",
                lightKeyword == lightTheme.syntax.keyword
                    && lightComment == lightTheme.syntax.comment);
+    const auto colorOf = [&](const QString& text) {
+        return formatColorAt(textDocument, highlightText.indexOf(text));
+    };
+    expectTrue("inline block comment retains following HDL and real line comment",
+               colorOf("inline") == lightTheme.syntax.comment
+                   && colorOf("assign first") == lightTheme.syntax.keyword
+                   && colorOf("11;") == lightTheme.syntax.number
+                   && colorOf("real trailing") == lightTheme.syntax.comment);
+    expectTrue("multiline block comment retains following HDL",
+               colorOf("multiline") == lightTheme.syntax.comment
+                   && colorOf("closing") == lightTheme.syntax.comment
+                   && colorOf("assign second") == lightTheme.syntax.keyword
+                   && colorOf("22;") == lightTheme.syntax.number);
+    expectTrue("double slash in string retains string and following line comment",
+               colorOf("//host") == lightTheme.syntax.string
+                   && colorOf("after string") == lightTheme.syntax.comment);
     themeManager.setMode(ThemeMode::Dark);
     const QColor darkKeyword =
         formatColorAt(textDocument, keywordPosition);

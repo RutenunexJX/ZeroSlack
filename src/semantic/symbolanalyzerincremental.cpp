@@ -1,4 +1,5 @@
 #include "symbolanalyzer.h"
+#include "semanticanalysisinput.h"
 #include <zeroslack/semantic/signaltraceservice.h>
 #include <zeroslack/semantic/semanticworkspacecache.h>
 
@@ -17,14 +18,7 @@
 namespace {
 QString normalizedIncrementalBandFileName(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString normalized = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    normalized = normalized.toCaseFolded();
-#endif
-    return normalized;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 SemanticAnalysisBandReport preparedBandReport(
@@ -363,7 +357,7 @@ void SymbolAnalyzer::startSemanticAnalysisAsync(
             if (request.relationshipProjectionRequested && result.preparedSnapshot && !result.cancelled) {
                 ProjectSnapshot projectionProject = request.project;
                 if (!request.triggerFile.isEmpty()
-                    && !projectionProject.systemVerilogFiles.contains(request.triggerFile, Qt::CaseInsensitive))
+                    && !SemanticInputCapture::containsPath(projectionProject.systemVerilogFiles, request.triggerFile))
                     projectionProject.systemVerilogFiles.append(request.triggerFile);
                 result.relationshipProjection = std::make_shared<WorkspaceRelationshipAnalysisResult>(
                     RelationshipAnalysisWorker::analyzeWorkspace(nullptr, projectionProject,

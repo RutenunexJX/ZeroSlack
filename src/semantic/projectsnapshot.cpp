@@ -1,4 +1,6 @@
 #include "projectsnapshot.h"
+#include "semanticanalysisinput.h"
+#include <zeroslack/text/pathcase.h>
 #include <QDataStream>
 #include <QDir>
 #include <QIODevice>
@@ -6,26 +8,17 @@
 
 QString ProjectSnapshot::semanticIdentity() const
 {
-    auto pathKey = [](const QString& path) {
-        if (path.isEmpty())
-            return QString();
-        QString key = QDir::cleanPath(QDir::fromNativeSeparators(
-            QFileInfo(path).absoluteFilePath()));
-#ifdef Q_OS_WIN
-        key = key.toCaseFolded();
-#endif
-        return key;
-    };
+    const PathCase::Scope directoryModes;
     auto pathKeys = [&](const QStringList& paths) {
         QStringList keys;
         for (const QString& path : paths)
-            keys.append(pathKey(path));
+            keys.append(SemanticInputCapture::pathKey(path));
         return keys;
     };
     QByteArray bytes;
     QDataStream stream(&bytes, QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_6_0);
-    stream << pathKey(workspaceRoot) << pathKeys(systemVerilogFiles)
+    stream << SemanticInputCapture::pathKey(workspaceRoot) << pathKeys(systemVerilogFiles)
            << pathKeys(includeDirs) << topModule << fileExtensions
            << pathKeys(ignoredPaths) << sourceDiscoveryComplete;
     QStringList keys = defines.keys();

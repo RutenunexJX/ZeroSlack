@@ -6,6 +6,7 @@
 #include <QVector>
 #include <memory>
 class TSDocument;
+struct FormatterOptions;
 
 namespace StructuredWhitespaceFormatter {
 
@@ -57,7 +58,7 @@ QString formatStructuralIndentation(
 // instantiation associations from Tree-sitter spans. Every produced edit is
 // confined to a whitespace gap between immutable syntax tokens.
 QString format(const QString& text,
-               int indentWidth,
+               const FormatterOptions& options,
                QString* rejectionReason = nullptr,
                SyntaxContext* context = nullptr);
 
@@ -66,7 +67,7 @@ QString format(const QString& text,
 // to prevent the legacy line formatter from changing only part of a header or
 // instantiation before the structured formatter declines it.
 QList<LineRange> conservativeLineRanges(const QString& text,
-                                        int indentWidth, SyntaxContext* context = nullptr);
+                                        const FormatterOptions& options, SyntaxContext* context = nullptr);
 
 // Returns only Tree-sitter ERROR / missing-node line ranges. Callers use
 // these ranges to keep later non-structural alignment passes conservative.

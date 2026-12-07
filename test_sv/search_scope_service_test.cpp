@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QTemporaryDir>
 
+#include <algorithm>
 #include <cstdio>
 
 namespace {
@@ -163,6 +164,22 @@ int main(int argc, char** argv)
                       QStringLiteral("target"))},
         firstText);
     SearchService service(&semanticIndex);
+
+    ScopedSearchQuery punctuation;
+    punctuation.text = QStringLiteral("..");
+    punctuation.activeFileName = firstFile;
+    punctuation.scope = ScopedSearchScope::File;
+    punctuation.wholeWord = true;
+    punctuation.includeSemantic = false;
+    const QString dotted = QStringLiteral("x... .... ..x");
+    const QList<SearchDocumentSnapshot> dottedDocuments = {{firstFile, dotted, nullptr, 1}};
+    const auto overlaps = service.search(punctuation, dottedDocuments);
+    QList<int> offsets;
+    for (const auto& result : overlaps.results)
+        offsets.append(result.matchStartChar);
+    std::sort(offsets.begin(), offsets.end());
+    expect("rejected whole-word candidates preserve overlapping starts and accepted ranges stay disjoint",
+           overlaps.ready() && offsets == QList<int>{2, 5, 7});
 
     ScopedSearchQuery query;
     query.text = QStringLiteral("target");

@@ -1,4 +1,5 @@
 #include "symbolanalyzerworkspace.h"
+#include "semanticanalysisinput.h"
 
 #include <QDir>
 #include <QFile>
@@ -12,14 +13,7 @@ constexpr qint64 kWorkspaceCachedContentLimitBytes = 512 * 1024;
 
 QString normalizedWorkspaceSymbolFileName(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString result = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    result = result.toCaseFolded();
-#endif
-    return result;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 template<typename Row, typename FileOf>

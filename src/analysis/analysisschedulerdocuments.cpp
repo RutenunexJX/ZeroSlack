@@ -1,4 +1,6 @@
 #include "analysisscheduler.h"
+#include "semanticanalysisinput.h"
+#include <zeroslack/text/pathcase.h>
 
 #include "activitylogservice.h"
 #include "semanticindex.h"
@@ -31,16 +33,10 @@ QList<RequestedOpenDocument> requestedOpenDocuments(
     QList<RequestedOpenDocument> result;
     if (documents.isEmpty() || files.isEmpty())
         return result;
-    auto pathKey = [](const QString& file) {
-        QString key = EditorFileIdentity::normalized(file);
-#ifdef Q_OS_WIN
-        key = key.toCaseFolded();
-#endif
-        return key;
-    };
+    const PathCase::Scope directoryModes;
     QHash<QString, QString> requestedPaths;
     for (const auto& file : files)
-        requestedPaths.insert(pathKey(file), file);
+        requestedPaths.insert(SemanticInputCapture::pathKey(file), file);
     QHash<QString, QString> requestedIdentities;
     bool identitiesResolved = false;
     QSet<QString> selectedDocuments;
@@ -48,7 +44,7 @@ QList<RequestedOpenDocument> requestedOpenDocuments(
         if (snapshot.fileName.isEmpty()
             || selectedDocuments.contains(snapshot.documentId))
             continue;
-        QString requested = requestedPaths.value(pathKey(snapshot.fileName));
+        QString requested = requestedPaths.value(SemanticInputCapture::pathKey(snapshot.fileName));
         if (requested.isEmpty()) {
             // Keep symlink/junction aliases correct. Only an open document
             // without a lexical match needs this uncommon filesystem pass;
@@ -139,14 +135,7 @@ void AnalysisScheduler::setDocumentModel(DocumentModel* model)
 
 QString AnalysisScheduler::normalizedFileName(const QString& fileName) const
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString path = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    path = path.toCaseFolded();
-#endif
-    return path;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 bool AnalysisScheduler::requestUsesCurrentDocumentText(
@@ -226,8 +215,7 @@ ProjectSnapshot AnalysisScheduler::projectForAnalysis(
     }
     if (!triggerFile.isEmpty()
         && isSystemVerilogSource(triggerFile)
-        && !project.systemVerilogFiles.contains(triggerFile,
-                                                Qt::CaseInsensitive)) {
+        && !SemanticInputCapture::containsPath(project.systemVerilogFiles, triggerFile)) {
         project.systemVerilogFiles.append(triggerFile);
         project.allFiles.append(triggerFile);
     }

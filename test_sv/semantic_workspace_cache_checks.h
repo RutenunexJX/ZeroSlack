@@ -496,6 +496,13 @@ void persistentCache(const QString& root)
         {"truncated cache is a miss",original.left(original.size()/2)},
         {"unknown protocol is a miss",editedCache(original,[](auto& header,auto&){header["protocol"]=999;})},
         {"foreign generator is a miss",editedCache(original,[](auto& header,auto&){header["generator"]="foreign";})},
+#ifdef Q_OS_WIN
+        {"pre-directory-case Windows cache cannot supply merged semantic inputs",editedCache(original,[](auto& header,auto&){
+            auto id=header["generator"].toString();
+            id.remove(QStringLiteral("/win-directory-case-v1"));
+            header["generator"]=id;
+        })},
+#endif
         {"incomplete cache is a miss",editedCache(original,[](auto& header,auto&){header["complete"]=false;})},
         {"bounded decoder rejects oversized block before allocation",editedCache(original,[](auto&,auto& bytes){qToLittleEndian<quint32>(0x7ffffffe,bytes.data());})},
         {"inflated block above the read limit is rejected",editedCache(original,[](auto&,auto& bytes){qToBigEndian<quint32>(0x7ffffffe,bytes.data()+4);})},

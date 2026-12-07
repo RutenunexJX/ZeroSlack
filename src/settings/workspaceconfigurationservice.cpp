@@ -1,4 +1,5 @@
 #include "workspaceconfigurationservice.h"
+#include <zeroslack/text/pathcase.h>
 #include "../common/defaultsourceextensions.h"
 
 #include <QDir>
@@ -69,11 +70,7 @@ bool validConfigurationFields(const QJsonObject& object, bool legacy)
 
 QString pathKey(const QString& path)
 {
-#ifdef Q_OS_WIN
-    return path.toCaseFolded();
-#else
-    return path;
-#endif
+    return PathCase::Scope::key(path);
 }
 
 QString normalizePath(const QString& path)
@@ -106,6 +103,7 @@ QStringList uniquePreservingOrder(
 {
     QStringList result;
     QSet<QString> seen;
+    const PathCase::Scope directoryModes;
     result.reserve(values.size());
     for (const QString& value : values) {
         const QString key = pathKey(value);
@@ -144,7 +142,7 @@ QStringList normalizeFileExtensions(
         }
         normalized.append(extension);
     }
-    normalized = uniquePreservingOrder(normalized);
+    normalized.removeDuplicates();
     return normalized.isEmpty()
         ? WorkspaceConfigurationService::
               defaultFileExtensions()
@@ -791,6 +789,7 @@ QStringList WorkspaceConfigurationService::discoverSourceFiles(const WorkspaceCo
 {
     error->clear();
     const auto root = QFileInfo(configuration.workspaceRoot).canonicalFilePath();
+    const PathCase::Scope directoryModes;
     if (root.isEmpty() || !QFileInfo(root).isDir()) { *error = QStringLiteral("Workspace directory is unavailable."); return {}; }
     QStringList pending{configuration.workspaceRoot}, result;
     auto ignored = configuration.ignoredDirs;

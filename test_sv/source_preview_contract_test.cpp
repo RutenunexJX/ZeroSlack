@@ -11,6 +11,7 @@
 #include "tabmanager.h"
 #include "definitionpreviewservice.h"
 #include "codepreviewservice.h"
+#include "sourcenavigationservice.h"
 #include "previewsource.h"
 #include "slangmanager.h"
 #include "semanticindexsnapshot.h"
@@ -192,6 +193,15 @@ void batchPublication() {
         "remove-only and empty write batches preserve source presence without rebinding existing files");
 }
 void navigation() {
+    const QString dollarLine = QStringLiteral("logic data$valid;");
+    auto* navigation = SourceNavigationService::getInstance();
+    bool completeDollarRange = true;
+    for (int column = 6; column < 16; ++column) {
+        const auto target = navigation->identifierAtColumn(dollarLine, column);
+        completeDollarRange &= target.matched && target.identifier == QStringLiteral("data$valid")
+            && target.startColumn == 6 && target.endColumn == 16;
+    }
+    check(completeDollarRange, "SourceNavigation resolves every column of data$valid");
     const QString text = QStringLiteral(
         "package p; parameter N=1; endpackage\n"
         "module nav;\nimport p::*;\nlogic ready$next;\nlogic \\escaped.name ;\n"

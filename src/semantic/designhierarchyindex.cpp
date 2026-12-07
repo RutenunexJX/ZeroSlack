@@ -1,9 +1,9 @@
 #include "hierarchyservice.h"
+#include "semanticanalysisinput.h"
 #include "semanticdependencygraph.h"
 #include "semanticindexsnapshot.h"
 #include <QCryptographicHash>
-#include <QDir>
-#include <QFileInfo>
+#include <zeroslack/text/pathcase.h>
 #include <QScopeGuard>
 #include <chrono>
 #include <algorithm>
@@ -11,12 +11,7 @@
 namespace {
 QString fileKey(const QString& file)
 {
-    if (file.isEmpty()) return {};
-    auto path = QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(file).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    path = path.toCaseFolded();
-#endif
-    return path;
+    return SemanticInputCapture::pathKey(file);
 }
 QString digest(const QString& value)
 {
@@ -68,6 +63,7 @@ std::uint64_t HierarchyService::automaticBuildCountForTesting(const SemanticSnap
 std::shared_ptr<const DesignHierarchyReport> HierarchyService::sharedDesignHierarchy(
     const QSet<QString>& fileScope, const std::function<bool()>& cancelled) const
 {
+    const PathCase::Scope directoryModes;
     const auto token = semanticIndex()->snapshotToken();
     if (!token.snapshot) return {};
     const auto stopped = [&] { return cancelled && cancelled(); };
@@ -109,6 +105,7 @@ std::shared_ptr<const DesignHierarchyReport> HierarchyService::sharedDesignHiera
 DesignHierarchyReport HierarchyService::buildAutomaticDesignHierarchy(
     const QSet<QString>& fileScope, const std::function<bool()>& cancelled) const
 {
+    const PathCase::Scope directoryModes;
     DesignHierarchyReport report;
     report.snapshotGeneration = semanticIndex()->snapshotRevision();
     const auto stopped = [&] { return cancelled && cancelled(); };

@@ -1,10 +1,10 @@
 #include "symbolrelationshipengine.h"
+#include "semanticanalysisinput.h"
+#include <zeroslack/text/pathcase.h>
 #include "semanticindex.h"
 #include "semanticindexsnapshot.h"
 #include "symboltaxonomy.h"
 #include <QCoreApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QThread>
 #include <QMetaObject>
 #include <algorithm>
@@ -20,14 +20,7 @@ bool recordIsInModule(const SemanticSymbolRecord& record,
 
 QString normalizedRelationshipFileName(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString path = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    path = path.toCaseFolded();
-#endif
-    return path;
+    return SemanticInputCapture::pathKey(fileName);
 }
 }
 
@@ -358,6 +351,7 @@ void SymbolRelationshipEngine::replaceRelationshipsForFilesFromSnapshot(
     const QList<SemanticRelationship>& relationships,
     const QStringList& changedFiles)
 {
+    const PathCase::Scope directoryModes;
     QSet<QString> targets;
     for (const QString& fileName : changedFiles) {
         const QString normalized = normalizedRelationshipFileName(fileName);
@@ -441,6 +435,7 @@ void SymbolRelationshipEngine::replacePreparedRelationshipsForFiles(
     const QList<SemanticRelationship>& relationships,
     const QStringList& changedFiles)
 {
+    const PathCase::Scope directoryModes;
     QSet<QString> targets;
     for (const QString& fileName : changedFiles) {
         const QString normalized = normalizedRelationshipFileName(fileName);

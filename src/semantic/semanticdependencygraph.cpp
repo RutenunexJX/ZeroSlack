@@ -1,4 +1,5 @@
 #include "semanticdependencygraph.h"
+#include "semanticanalysisinput.h"
 
 #include "tsdocument.h"
 
@@ -485,14 +486,7 @@ void collectFacts(const QString& text,
 
 QString SemanticDependencyGraph::normalizedPath(const QString& fileName)
 {
-    if (fileName.isEmpty())
-        return QString();
-    QString path = QDir::cleanPath(
-        QDir::fromNativeSeparators(QFileInfo(fileName).absoluteFilePath()));
-#ifdef Q_OS_WIN
-    path = path.toCaseFolded();
-#endif
-    return path;
+    return SemanticInputCapture::pathKey(fileName);
 }
 
 QString SemanticDependencyGraph::projectKey(const ProjectSnapshot& project)

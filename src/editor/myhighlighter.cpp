@@ -8,11 +8,24 @@
 #include <cstdio>
 
 namespace {
-int lineCommentStartOutsideString(const QString& text)
+int unhighlightedLineCommentStart(const QString& text, const QVector<HlSpan>& spans)
 {
+    if (!text.contains(QLatin1String("//")))
+        return -1;
+
+    qsizetype nextSpan = 0;
     bool inString = false;
     bool escaped = false;
     for (int i = 0; i + 1 < text.size(); ++i) {
+        while (nextSpan < spans.size() && spans[nextSpan].start + spans[nextSpan].length <= i)
+            ++nextSpan;
+        if (nextSpan < spans.size() && spans[nextSpan].start <= i) {
+            const HlSpan& span = spans[nextSpan];
+            if (span.category == HlCategory::Comment || span.category == HlCategory::String) {
+                i = span.start + span.length - 1;
+                continue;
+            }
+        }
         const QChar ch = text.at(i);
         if (inString) {
             if (escaped)
@@ -203,7 +216,7 @@ void MyHighlighter::highlightBlock(const QString &text)
             setFormat(s.start, s.length, *f);
     }
 
-    const int lineCommentStart = lineCommentStartOutsideString(text);
+    const int lineCommentStart = unhighlightedLineCommentStart(text, spans);
     if (lineCommentStart >= 0)
         setFormat(lineCommentStart,
                   text.size() - lineCommentStart,
