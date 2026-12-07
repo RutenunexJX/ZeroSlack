@@ -1,6 +1,8 @@
 # ZeroSlack
 
-Current version: `v0.35.27`
+Current version: `v0.35.28`
+
+Release 0.35.28 distinguishes HDL files in case-sensitive Windows directories and reports changes to parameter defaults in Semantic Diff. Design reuses counts for shared module subtrees. This release also fixes independent port and instance alignment, block-comment highlighting, package import insertion and whole-word search.
 
 Release 0.35.27 preserves the window size and unsaved tabs when switching workspaces. It improves editor navigation, workspace switching and Activity updates in multi-project sessions.
 
