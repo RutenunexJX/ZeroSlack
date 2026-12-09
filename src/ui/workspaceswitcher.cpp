@@ -5,15 +5,35 @@
 #include "editorfileidentity.h"
 #include "roundedicons.h"
 #include "uicontrols.h"
+#include <QApplication>
 #include <QDir>
+#include <QDrag>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QSignalBlocker>
 #include <QTabBar>
 #include <QTimer>
 #include <QToolButton>
+
+namespace {
+void dragWorkspaceReference(QTabBar* bar, const QString& path)
+{
+    const QJsonObject project{{"version", 1}, {"application", "zeroslack"}, {"target", path}};
+    auto* mime = new QMimeData;
+    mime->setData("application/x-appsuite-map-project", QJsonDocument(project).toJson(QJsonDocument::Compact));
+    auto* drag = new QDrag(bar);
+    drag->setMimeData(mime);
+    const QSize size = bar->iconSize();
+    drag->setPixmap(RoundedIcons::icon(RoundedIcons::Workspaces).pixmap(size, bar->devicePixelRatioF()));
+    drag->setHotSpot(QRect(QPoint(), size).center());
+    drag->exec(Qt::LinkAction, Qt::LinkAction);
+}
+}
 
 WorkspaceSwitcher::WorkspaceSwitcher(WorkspaceManager* workspaces, TabManager* tabs,
                                      WorkspaceSessionCoordinator* sessions,
@@ -98,11 +118,12 @@ void WorkspaceSwitcher::refresh()
         for (int i = 0; !rebuild && i < entries.size(); ++i)
             rebuild = bar->tabData(i).toString() != entries.at(i).path;
         if (rebuild) {
+            if (press.bar == bar) press = {};
             while (bar->count()) bar->removeTab(bar->count() - 1);
             for (const auto& entry : entries) {
                 const int index = bar->addTab(RoundedIcons::icon(RoundedIcons::Workspaces), QString());
                 bar->setTabData(index, entry.path);
-                bar->setTabWhatsThis(index, tr("Click to switch. Right-click or middle-click to close this workspace."));
+                bar->setTabWhatsThis(index, tr("Click to switch. Drag to link this workspace on the DeskGrid map. Right-click or middle-click to close."));
             }
         }
         for (int i = 0; i < entries.size(); ++i) {
@@ -163,6 +184,52 @@ void WorkspaceSwitcher::showContextMenu(QTabBar* bar, const QPoint& point)
     menu->popup(bar->mapToGlobal(point));
 }
 
+bool WorkspaceSwitcher::handleWorkspaceMouse(QTabBar* bar, QMouseEvent* mouse)
+{
+    const auto type = mouse->type();
+    if (type == QEvent::MouseMove && press.bar != bar) return false;
+    const int index = type == QEvent::MouseMove ? -1 : bar->tabAt(mouse->position().toPoint());
+    if (type == QEvent::MouseButtonRelease && mouse->button() == Qt::MiddleButton && index >= 0) {
+        requestWorkspace(bar->tabData(index).toString(), true);
+        return true;
+    }
+    if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
+        if (mouse->button() != Qt::LeftButton) return false;
+        press = {};
+        if (index < 0 || !bar->isTabEnabled(index)) return false;
+        press = {bar, bar->tabData(index).toString(), mouse->globalPosition().toPoint()};
+        return true;
+    }
+    if (press.bar != bar) return false;
+    const bool reachedThreshold = (mouse->globalPosition().toPoint() - press.origin).manhattanLength()
+        >= qMax(1, QApplication::startDragDistance());
+    if (type == QEvent::MouseMove) {
+        if (!(mouse->buttons() & Qt::LeftButton)) {
+            press = {};
+            return false;
+        }
+        if (!reachedThreshold) return true;
+
+        const QString target = press.path;
+        press = {}; // The native drag loop can dispatch further events on this bar.
+        dragWorkspaceReference(bar, target);
+        return true;
+    }
+    if (type == QEvent::MouseButtonRelease && mouse->button() == Qt::LeftButton) {
+        const bool clicked = !reachedThreshold && index >= 0 && bar->tabData(index).toString() == press.path;
+        press = {};
+        if (clicked) {
+            if (index != bar->currentIndex())
+                bar->setCurrentIndex(index);
+            else if (auto* menu = qobject_cast<QMenu*>(bar->window()); menu && workspaces
+                     && workspaces->getWorkspacePath() == bar->tabData(index).toString())
+                menu->close();
+        }
+        return true;
+    }
+    return false;
+}
+
 bool WorkspaceSwitcher::eventFilter(QObject* object, QEvent* event)
 {
     auto* bar = qobject_cast<QTabBar*>(object);
@@ -174,29 +241,16 @@ bool WorkspaceSwitcher::eventFilter(QObject* object, QEvent* event)
     } else if (event->type() == QEvent::KeyRelease) {
         arrowSource.clear();
     }
-    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
-        auto* mouse = static_cast<QMouseEvent*>(event);
-        const int index = bar->tabAt(mouse->position().toPoint());
-        if (mouse->button() == Qt::LeftButton) {
-            auto* menu = qobject_cast<QMenu*>(bar->window());
-            const QString path = menu && index >= 0 && index == bar->currentIndex()
-                ? bar->tabData(index).toString() : QString();
-            if (event->type() == QEvent::MouseButtonPress) {
-                pressedActiveWorkspace = path;
-            } else {
-                const bool reselected = !path.isEmpty() && pressedActiveWorkspace == path
-                    && workspaces && workspaces->getWorkspacePath() == path;
-                pressedActiveWorkspace.clear();
-                if (reselected)
-                    menu->close();
-            }
-        } else if (event->type() == QEvent::MouseButtonRelease && mouse->button() == Qt::MiddleButton && index >= 0) {
-            requestWorkspace(bar->tabData(index).toString(), true);
-            return true;
-        }
+    if (press.bar == bar && (event->type() == QEvent::Hide || event->type() == QEvent::UngrabMouse
+                             || event->type() == QEvent::WindowDeactivate))
+        press = {};
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick
+        || event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonRelease) {
+        if (handleWorkspaceMouse(bar, static_cast<QMouseEvent*>(event))) return true;
     }
     if (event->type() == QEvent::KeyPress) {
         auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Escape && press.bar == bar) press = {};
         const bool horizontal = key->key() == Qt::Key_Left || key->key() == Qt::Key_Right;
         arrowSource = horizontal && key->modifiers() == Qt::NoModifier && bar->hasFocus()
             && bar->isVisible() ? bar : nullptr;

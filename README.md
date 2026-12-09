@@ -1,6 +1,8 @@
 # ZeroSlack
 
-Current version: `v0.35.28`
+Current version: `v0.35.29`
+
+Release 0.35.29 lets you drag a workspace tab from the title bar onto a DeskGrid map to link that workspace. You can drag an inactive tab and continue editing the current workspace. Dropping or cancelling preserves unsaved edits.
 
 Release 0.35.28 distinguishes HDL files in case-sensitive Windows directories and reports changes to parameter defaults in Semantic Diff. Design reuses counts for shared module subtrees. This release also fixes independent port and instance alignment, block-comment highlighting, package import insertion and whole-word search.
 

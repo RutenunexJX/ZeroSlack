@@ -31,11 +31,18 @@
 #include <QTreeView>
 #include <QApplication>
 #include <QDir>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
@@ -125,6 +132,30 @@ int workspaceTab(QTabBar* bar, const QString& path) {
     for (int i = 0; i < bar->count(); ++i) if (bar->tabData(i).toString() == path) return i;
     return -1;
 }
+
+class ProjectLinkReceiver final : public QWidget {
+public:
+    ProjectLinkReceiver() { setAcceptDrops(true); }
+    QByteArray received;
+    Qt::DropAction action = Qt::IgnoreAction;
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (event->proposedAction() == Qt::LinkAction && event->mimeData()->hasFormat("application/x-appsuite-map-project"))
+            event->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent* event) override {
+        received = event->mimeData()->data("application/x-appsuite-map-project");
+        action = event->proposedAction();
+        event->acceptProposedAction();
+    }
+};
+
+void moveWithLeftButton(QWidget* widget, const QPoint& point) {
+    QMouseEvent move(QEvent::MouseMove, point, widget->mapTo(widget->window(), point),
+                     widget->mapToGlobal(point), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &move);
+}
+
 bool closeWorkspace(QTabBar* bar, const QString& path) {
     const int index = workspaceTab(bar, path);
     if (index < 0) return false;
@@ -384,6 +415,154 @@ private slots:
         QVERIFY(dirty(first) && !dirty(second));
         QVERIFY(tabs->saveSharedDocument(document));
         QVERIFY(!dirty(first) && !dirty(second));
+    }
+
+    void deskGridProjectDrag_data() {
+        QTest::addColumn<bool>("multiple");
+        QTest::addColumn<bool>("first");
+        QTest::addColumn<bool>("drop");
+        QTest::newRow("single-link") << false << true << true;
+        QTest::newRow("inactive-link") << true << true << true;
+        QTest::newRow("active-second-link") << true << false << true;
+        QTest::newRow("inactive-cancel") << true << true << false;
+    }
+
+    void deskGridProjectDrag() {
+        if (QGuiApplication::platformName() != "offscreen")
+            QSKIP("This fixture inspects the outgoing drag on the offscreen QPA backend.");
+        QFETCH(bool, multiple);
+        QFETCH(bool, first);
+        QFETCH(bool, drop);
+        const QString evidence = qEnvironmentVariable("ZEROSLACK_UI_EVIDENCE_DIR");
+        const QDir fixtureRoot(evidence.isEmpty() ? QDir::tempPath() : evidence);
+        QTemporaryDir files(fixtureRoot.filePath("workspace-drag-XXXXXX"));
+        QVERIFY(files.isValid());
+        const QString a = files.filePath(QStringLiteral("工程 甲"));
+        const QString b = files.filePath(QStringLiteral("工程 乙"));
+        const QString fileA = a + "/top.txt", fileB = b + "/top.txt";
+        QVERIFY(write(fileA, "disk A"));
+        if (multiple) QVERIFY(write(fileB, "disk B"));
+        MainWindow window;
+        window.resize(1700, 660);
+        window.show();
+        auto* manager = window.workspaceManager.get();
+        auto* tabs = window.tabManager.get();
+        auto* sessions = window.findChild<WorkspaceSessionCoordinator*>();
+        auto* bar = window.findChild<QTabBar*>("workspaceIconTabs");
+        QVERIFY(sessions && bar);
+        manager->setRecentWorkspacePersistenceEnabledForTesting(false);
+        tabs->setCrashRecoveryService(std::make_unique<CrashRecoveryService>(files.filePath("recovery")));
+        QVERIFY(sessions->openWorkspace(a) && tabs->openFileInTab(fileA));
+        auto* editorA = tabs->getCurrentEditor();
+        editorA->moveCursor(QTextCursor::End);
+        editorA->insertPlainText(" edit A");
+        if (multiple) {
+            QVERIFY(sessions->openWorkspace(b) && tabs->openFileInTab(fileB));
+            auto* editorB = tabs->getCurrentEditor();
+            editorB->moveCursor(QTextCursor::End);
+            editorB->insertPlainText(" edit B");
+        }
+        auto* activeEditor = tabs->getCurrentEditor();
+        const QString active = multiple ? b : a;
+        const QString target = first ? a : b;
+        const int count = multiple ? 2 : 1;
+        QTRY_VERIFY(bar->isVisible() && bar->window() == &window);
+        const int index = workspaceTab(bar, target);
+        QVERIFY(index >= 0);
+        const QPoint start = bar->tabRect(index).center();
+        const int threshold = qMax(1, QApplication::startDragDistance());
+        const QPoint end = multiple ? bar->tabRect(1 - index).center() : start + QPoint(0, threshold);
+        QVERIFY((end - start).manhattanLength() >= threshold);
+        QSignalSpy activated(manager, &WorkspaceManager::workspaceActivated);
+        QSignalSpy closed(manager, &WorkspaceManager::workspaceClosed);
+        if (!drop) {
+            QTest::mousePress(bar, Qt::LeftButton, {}, start);
+            moveWithLeftButton(bar, start + QPoint(0, threshold - 1));
+            QTest::keyClick(bar, Qt::Key_Escape);
+            moveWithLeftButton(bar, end);
+            QTest::mouseRelease(bar, Qt::LeftButton, {}, start);
+            QVERIFY(!bar->findChild<QDrag*>());
+            QCoreApplication::processEvents();
+            QCOMPARE(activated.count(), 0);
+        }
+        QTest::mousePress(bar, Qt::LeftButton, {}, start);
+        moveWithLeftButton(bar, start + QPoint(0, threshold - 1));
+        QVERIFY(!bar->findChild<QDrag*>());
+        QCoreApplication::processEvents(); // A select-on-press switch would already run here.
+        QCOMPARE(manager->getWorkspacePath(), active);
+        QCOMPARE(bar->currentIndex(), workspaceTab(bar, active));
+        moveWithLeftButton(bar, end);
+        auto* drag = bar->findChild<QDrag*>();
+        QVERIFY(drag);
+        QCOMPARE(drag->source(), bar);
+        QCOMPARE(drag->supportedActions(), Qt::LinkAction);
+        QCOMPARE(drag->defaultAction(), Qt::LinkAction);
+        const auto* mime = drag->mimeData();
+        QVERIFY(mime);
+        QCOMPARE(mime->formats(), QStringList{"application/x-appsuite-map-project"});
+        QVERIFY(!mime->hasUrls() && !mime->hasText());
+        const auto payload = mime->data("application/x-appsuite-map-project");
+        const QJsonObject expected{{"version", 1}, {"application", "zeroslack"}, {"target", target}};
+        QCOMPARE(QJsonDocument::fromJson(payload).object(), expected);
+        QVERIFY(QDir::isAbsolutePath(target));
+        QVERIFY(payload.contains(QStringLiteral("工程").toUtf8()));
+
+        // The offscreen platform does not route inter-window drags. Deliver the real
+        // source MIME and offered actions through a Qt drop target for the link case.
+        ProjectLinkReceiver receiver;
+        const QPoint landing(5, 5);
+        if (drop) {
+            QDragEnterEvent enter(landing, drag->supportedActions(), mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&receiver, &enter);
+            QVERIFY(enter.isAccepted());
+            QDropEvent event(landing, drag->supportedActions(), mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&receiver, &event);
+            QVERIFY(event.isAccepted());
+            QCOMPARE(receiver.action, Qt::LinkAction);
+            QCOMPARE(receiver.received, payload);
+        } else {
+            QDragEnterEvent enter(landing, drag->supportedActions(), mime, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&receiver, &enter);
+            QVERIFY(enter.isAccepted());
+            QDragLeaveEvent leave;
+            QApplication::sendEvent(&receiver, &leave);
+            QVERIFY(receiver.received.isEmpty());
+        }
+        if (!evidence.isEmpty()) {
+            const QJsonObject capture{{"format", mime->formats().first()}, {"actions", int(drag->supportedActions())},
+                {"defaultAction", int(drag->defaultAction())}, {"payloadBase64", QString::fromLatin1(payload.toBase64())},
+                {"target", target}, {"drop", drop}};
+            const QString name = QString::fromLatin1(QTest::currentDataTag()) + ".drag.json";
+            QVERIFY(write(fixtureRoot.filePath(name), QJsonDocument(capture).toJson()));
+            files.setAutoRemove(false);
+        }
+        QTest::mouseRelease(bar, Qt::LeftButton, {}, end);
+        QCoreApplication::processEvents();
+        QCOMPARE(activated.count(), 0);
+        QCOMPARE(closed.count(), 0);
+        QCOMPARE(manager->getWorkspacePath(), active);
+        QCOMPARE(bar->currentIndex(), workspaceTab(bar, active));
+        QCOMPARE(bar->count(), count);
+        QCOMPARE(tabs->getCurrentEditor(), activeEditor);
+        QCOMPARE(editorA->toPlainText(), QString("disk A edit A"));
+        QVERIFY(tabs->workspaceHasUnsavedChanges(a));
+        if (multiple) {
+            QCOMPARE(activeEditor->toPlainText(), QString("disk B edit B"));
+            QVERIFY(tabs->workspaceHasUnsavedChanges(b));
+            QFile storedB(fileB); QVERIFY(storedB.open(QIODevice::ReadOnly));
+            QCOMPARE(storedB.readAll(), QByteArray("disk B"));
+        }
+        QFile storedA(fileA); QVERIFY(storedA.open(QIODevice::ReadOnly));
+        QCOMPARE(storedA.readAll(), QByteArray("disk A"));
+        storedA.close();
+        QTest::mouseClick(bar, Qt::LeftButton, {}, bar->tabRect(workspaceTab(bar, a)).center());
+        QTRY_COMPARE(tabs->getCurrentEditor(), editorA);
+        editorA->undo();
+        QCOMPARE(editorA->toPlainText(), QString("disk A"));
+        editorA->redo();
+        QVERIFY(tabs->saveCurrentTab());
+        QVERIFY(storedA.open(QIODevice::ReadOnly));
+        QCOMPARE(storedA.readAll(), QByteArray("disk A edit A"));
     }
 
     void workspaceIconsAreVisibleAndClickable_data() {
